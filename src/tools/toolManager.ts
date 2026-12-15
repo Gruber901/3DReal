@@ -29,15 +29,12 @@ import {
   type Tool,
 } from './modes';
 import { SMASH_SPEED } from '../physics/physics';
+import { isDoubleTap, tapLimits, type TapRecord } from './tap';
 
 type HandSource = 'dominant' | 'off';
 
 /** Half the ground grid's size: Create builds on the grid, not out in the void. */
 const GRID_HALF = 30;
-/** Two taps on the same block within this long = double-pinch (enter Edit). */
-const DOUBLE_TAP_MS = 380;
-/** A tap is a press shorter than this that didn't move the block. */
-const TAP_MS = 350;
 /** Emissive highlight of the block being edited. */
 const SELECTED_HL = 0xff9f1c;
 /** A thrown wrecking ball's flight ends once it's this slow for this long (or after FLIGHT_MAX_MS). */
@@ -103,7 +100,8 @@ export class ToolManager {
   private single = new Map<PointerSource, Interaction>();
   private two: { it: Interaction; members: [HandSource, HandSource] } | null = null;
   private lastNow = 0;
-  private lastTap = new Map<PointerSource, { id: number; t: number }>();
+  /** Each pointer's last tap on a block in Move: a second one nearby soon after enters Edit. */
+  private lastTap = new Map<PointerSource, TapRecord>();
   /** A thrown wrecking ball still flying: its undo step stays open until it settles. */
   private flight: { id: number; t0: number; slowSince: number | null } | null = null;
 
@@ -362,7 +360,7 @@ export class ToolManager {
           it.end(now);
           this.single.delete(p.source);
           // A quick tap on a block in Move: remember it, a second one enters Edit.
-          if (it instanceof Grab && !it.moved && now - it.t0 < TAP_MS) this.lastTap.set(p.source, { id: it.blockId, t: now });
+          if (it instanceof Grab && it.tapped) this.lastTap.set(p.source, { id: it.blockId, t: now, ...it.press });
         }
       }
     }
@@ -490,13 +488,16 @@ export class ToolManager {
 
     switch (mode.objectTool) {
       case 'move': {
-        if (!hit) return nothing();
+        // Double-pinch: matched by block or by screen distance, since a hand's second pinch
+        // often picks the neighbouring block (or nothing) as the pinch point slides.
         const tap = this.lastTap.get(p.source);
         this.lastTap.delete(p.source);
-        if (tap && tap.id === hit.id && now - tap.t < DOUBLE_TAP_MS) {
-          this.enterEdit(hit.id, p.source);
+        const s = p.screen();
+        if (tap && ctx.store.get(tap.id) && !this.blockInUse(tap.id) && isDoubleTap(tapLimits(p.source), tap, now, s.x, s.y, hit?.id ?? null)) {
+          this.enterEdit(tap.id, p.source);
           return new Noop();
         }
+        if (!hit) return nothing();
         return new Grab(ctx, hit.id, p, hit.point, now);
       }
       case 'create': {
@@ -512,6 +513,7 @@ export class ToolManager {
         const b = ctx.store.add({ pos: [spawn.x, spawn.y, spawn.z], color: ctx.settings.color, dynamic: this.physicsOn });
         const g = new Grab(ctx, b.id, p, spawn, now);
         g.moved = true;
+        g.tappable = false;
         return g;
       }
       case 'delete': {

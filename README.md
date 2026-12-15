@@ -49,7 +49,7 @@ A pinch (thumb + index) acts on whatever it's over: a block gets the tool's acti
 |---|---|
 | Point at the top bar | Hold your index fingertip on a button until it fills: picks that tool for this hand |
 | Pinch on a block | This hand's tool's action. **Move** carries the block |
-| Double-pinch a block (Move) | This hand enters Edit mode on that block |
+| Double-pinch a block (Move) | This hand enters Edit mode on that block. Two quick pinches (each under ~0.6 s, the second within ~0.7 s, close to the first); a quick pinch never moves the block, and the second may land on a neighbouring block |
 | Edit → Resize | Pinch a **face** dot (yellow) to resize that side, a **corner** dot (pink) to stretch it on all three axes (the opposite side/corner stays put). Both hands in Resize, pinching: spread or squeeze to resize |
 | Edit → Rotate | Three rings (red/green/blue) surround the block. Pinch one and drag around it: the other rings hide, the block turns about that axis to any angle (shown next to it), and clicks onto 90° orientations when within 5°. Grid blocks keep odd angles and still sit on grid cells |
 | Edit → Recolor | Pick a color in the top bar (or pinch the block to paint it with the palette color) |

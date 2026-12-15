@@ -26,7 +26,7 @@ npx vitest run -t "snaps"                  # tests matching a name
 
 Live at https://gruber901.github.io/3DReal/ (repo `Gruber901/3DReal`). `.github/workflows/deploy.yml` runs tests and `npm run build -- --base=/3DReal/` on every push to `main`, then deploys `dist/` to Pages. Because the site lives under `/3DReal/`, any runtime asset URL must go through `import.meta.env.BASE_URL` (as the MediaPipe wasm path in `handTracker.ts` does), never a bare `/...` path.
 
-Unit tests cover only pure logic (grid snapping, handles, One-Euro filter/poses, history). Anything touching Three.js rendering, the webcam, or Rapier must be verified in the running app.
+Unit tests cover only pure logic (grid snapping, handles, One-Euro filter/poses, history, tap/double-tap limits in `tools/tap.ts`). Anything touching Three.js rendering, the webcam, or Rapier must be verified in the running app.
 
 ## Architecture
 

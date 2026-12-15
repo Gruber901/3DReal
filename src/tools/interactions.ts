@@ -15,6 +15,7 @@ import {
 } from '../scene/grid';
 import { HANDLE_SIGNS, handleWorld } from '../scene/handles';
 import { minCenterY, posOf, quatOf, snapped, type Ctx } from './context';
+import { isTap, tapLimits } from './tap';
 
 /** An in-progress pointer gesture (one per pressed pointer, or one for both hands). */
 export interface Interaction {
@@ -135,6 +136,17 @@ export class Grab implements Interaction {
   private ndc0: Vector2;
   /** False until the pointer has clearly moved, so a quick tap (half a double-pinch) never nudges the block. */
   moved = false;
+  /** Can this press count as a tap (half a double-pinch)? False for a block Create just spawned. */
+  tappable = true;
+  /** Set on release: the press was a tap, and the block was put back exactly where it was. */
+  tapped = false;
+  /** Where the press started, in screen px. */
+  readonly press: { x: number; y: number };
+  private pos0: Vector3;
+  private quat0: Quaternion;
+  /** Farthest the pointer got from where it pressed: screen px, and |log depth ratio|. */
+  private maxPx = 0;
+  private maxDepth = 0;
   /**
    * Leave the undo step open on release (a thrown wrecking ball: everything it smashes in
    * flight joins the same step; the tool manager commits once it settles).
@@ -151,7 +163,10 @@ export class Grab implements Interaction {
   ) {
     this.t0 = now;
     this.ndc0 = p.ndc.clone();
+    this.press = p.screen();
     const b = ctx.store.get(blockId)!;
+    this.pos0 = posOf(b);
+    this.quat0 = quatOf(b);
     ctx.history.begin();
     ctx.physics.hold(blockId);
     this.dist0 = Math.max(0.5, hitPoint.clone().sub(p.ray.origin).dot(p.ray.direction));
@@ -183,10 +198,14 @@ export class Grab implements Interaction {
   update(now: number): void {
     const b = this.ctx.store.get(this.blockId);
     if (!b) return;
+    const px = Math.hypot((this.p.ndc.x - this.ndc0.x) * window.innerWidth, (this.p.ndc.y - this.ndc0.y) * window.innerHeight) / 2;
+    const dz = this.p.hasDepth ? Math.abs(Math.log(this.p.depth / this.depth0)) : 0;
+    this.maxPx = Math.max(this.maxPx, px);
+    this.maxDepth = Math.max(this.maxDepth, dz);
     if (!this.moved) {
-      const px = Math.hypot((this.p.ndc.x - this.ndc0.x) * window.innerWidth, (this.p.ndc.y - this.ndc0.y) * window.innerHeight) / 2;
-      const dz = this.p.hasDepth ? Math.abs(Math.log(this.p.depth / this.depth0)) : 0;
-      if (px < 6 && dz < 0.05) return;
+      // Hands jitter, and the pinch point slides while the fingers close: a wider dead zone.
+      const hand = this.p.source !== 'mouse';
+      if (px < (hand ? 14 : 6) && dz < (hand ? 0.1 : 0.05)) return;
       this.moved = true;
     }
     const t = this.target();
@@ -208,7 +227,7 @@ export class Grab implements Interaction {
     }
   }
 
-  end(): void {
+  end(now: number): void {
     const { ctx } = this;
     ctx.world.showGhost(null);
     const b = ctx.store.get(this.blockId);
@@ -216,6 +235,12 @@ export class Grab implements Interaction {
       ctx.physics.release(this.blockId);
       ctx.history.commit();
       return;
+    }
+    this.tapped = this.tappable && isTap(tapLimits(this.p.source), now - this.t0, this.maxPx, this.maxDepth);
+    if (this.tapped) {
+      // A tap never moves or throws the block, even if the hand drifted past the dead zone.
+      ctx.store.setPose(this.blockId, [this.pos0.x, this.pos0.y, this.pos0.z], [this.quat0.x, this.quat0.y, this.quat0.z, this.quat0.w]);
+      this.samples = [{ t: now, p: this.pos0.clone() }];
     }
     if (b.dynamic) {
       const first = this.samples[0];
