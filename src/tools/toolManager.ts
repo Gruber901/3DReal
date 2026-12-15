@@ -20,28 +20,45 @@ import {
 import {
   EDIT_TOOLS,
   OBJECT_TOOLS,
+  isEditTool,
+  isObjectTool,
+  modeTool,
+  newPointerMode,
   toolInfo,
-  type CreateShape,
-  type EditorMode,
-  type EditTool,
-  type ObjectTool,
+  type PointerMode,
   type Tool,
 } from './modes';
 import { SMASH_SPEED } from '../physics/physics';
+import { isDoubleTap, tapLimits, type TapRecord } from './tap';
+import { BoxFootprint, BoxHeight, BoxMove, BoxScale, BoxSelection } from './boxSelect';
 
 type HandSource = 'dominant' | 'off';
 
 /** Half the ground grid's size: Create builds on the grid, not out in the void. */
 const GRID_HALF = 30;
-/** Two taps on the same block within this long = double-pinch (enter Edit). */
-const DOUBLE_TAP_MS = 380;
-/** A tap is a press shorter than this that didn't move the block. */
-const TAP_MS = 350;
 /** Emissive highlight of the block being edited. */
 const SELECTED_HL = 0xff9f1c;
+/** How close (screen px) a pointer must be to a selection-box handle to grab it. */
+const BOX_HANDLE_PX = { mouse: 30, hand: 60 };
+/** Emissive highlight of the blocks in the box selection. */
+const BOX_HL = 0x1d8fb0;
 /** A thrown wrecking ball's flight ends once it's this slow for this long (or after FLIGHT_MAX_MS). */
 const FLIGHT_SETTLE_MS = 300;
 const FLIGHT_MAX_MS = 4000;
+/** A hand's badge stays on the top bar this long after it was last tracked. */
+const HAND_SHOWN_MS = 10000;
+/** The mouse's badge shows this long after it moved (or whenever no hand is tracked). */
+const MOUSE_SHOWN_MS = 3000;
+const SOURCES: PointerSource[] = ['mouse', 'dominant', 'off'];
+
+/** One pointer's mode, for the HUD's mode line. */
+export interface ModeSummary {
+  source: PointerSource;
+  name: string;
+  icon: string;
+  label: string;
+  edit: boolean;
+}
 
 /** A block and grab point, decided at the moment of the pinch. */
 interface Aim {
@@ -50,28 +67,39 @@ interface Aim {
 }
 
 /**
- * Gesture map (either hand, both hands independently). A pinch acts on whatever it's over:
+ * Gesture map (either hand, both hands independently). Every pointer (mouse, each hand) has its
+ * own mode and tool, picked from the shared top bar by whichever pointer clicks/dwells/pinches
+ * the button. A pinch acts on whatever it's over:
  * - Object mode: pinch a block for the tool's action (Move carries it). Double-pinch a block in
  *   Move to enter Edit mode on it. Create → Wall: pinch the ground and drag to draw a wall.
- * - Edit mode (one selected block): Resize = face/corner dots or both hands spread/squeeze,
+ * - Edit mode (one selected block, shared by every pointer that enters Edit; each has its own
+ *   Edit tool. A double-pinch on another block moves the selection for everyone): Resize = face/corner dots or both hands spread/squeeze,
  *   Rotate = drag a ring (any angle, clicks onto 90° when close), Recolor = palette in the top
- *   bar, Wrecking ball = toggle. "← Object" leaves.
+ *   bar, Wrecking ball = toggle. "← Object" / Tab takes every pointer out of Edit. Picking an
+ *   Object tool takes just that pointer out (the selection clears once nobody edits it).
  * - Physics switch (top bar / P): every block gets physics (on) or freezes onto the grid (off).
  *   With physics on, Move throws a block when you let go. A carried or thrown wrecking ball
  *   knocks loose the grid blocks it hits.
  * - Pinch on empty space: orbit by moving, zoom by pushing/pulling. Both hands: pan + zoom.
  * - Top bar: point the index fingertip at a button until it fills (or pinch it).
- * Mouse: left button = pinch, double-click = double-pinch, Tab toggles Edit on the hovered block.
+ * Mouse: left button = pinch, double-click = double-pinch, Tab toggles Edit on the hovered block,
+ * 1–3 pick the mouse's own tool.
  */
 export class ToolManager {
-  editorMode: EditorMode = 'object';
-  objectTool: ObjectTool = 'move';
-  editTool: EditTool = 'resize';
-  createShape: CreateShape = 'cube';
+  /** Each pointer's own mode and tools. */
+  readonly modes: Record<PointerSource, PointerMode> = { mouse: newPointerMode(), dominant: newPointerMode(), off: newPointerMode() };
   /** Scene physics switch: on = every block (but walls) is dynamic, and new cubes are too. */
   physicsOn = false;
-  /** The block being edited (Edit mode only). */
+  /** Select tool: the one box selection, shared by all pointers. */
+  readonly sel = new BoxSelection();
+  /** The block being edited; set exactly while at least one pointer is in Edit mode. */
   selected: number | null = null;
+  /** Pointers whose badges show on the top bar / HUD right now. */
+  shown: PointerSource[] = ['mouse'];
+  /** The pointer whose mode changed last: its hint is the one the HUD shows. */
+  private lastChanged: PointerSource = 'mouse';
+  private lastSeen: Record<PointerSource, number> = { mouse: -Infinity, dominant: -Infinity, off: -Infinity };
+  private lastMouse = { x: NaN, y: NaN };
   onChange?: () => void;
   /** Block under the mouse (for keyboard shortcuts). */
   hoverMouse: number | null = null;
@@ -79,7 +107,8 @@ export class ToolManager {
   private single = new Map<PointerSource, Interaction>();
   private two: { it: Interaction; members: [HandSource, HandSource] } | null = null;
   private lastNow = 0;
-  private lastTap = new Map<PointerSource, { id: number; t: number }>();
+  /** Each pointer's last tap on a block in Move: a second one nearby soon after enters Edit. */
+  private lastTap = new Map<PointerSource, TapRecord>();
   /** A thrown wrecking ball still flying: its undo step stays open until it settles. */
   private flight: { id: number; t0: number; slowSince: number | null } | null = null;
 
@@ -92,8 +121,31 @@ export class ToolManager {
     this.syncPhysicsFlag();
   }
 
-  get tool(): Tool {
-    return this.editorMode === 'edit' ? this.editTool : this.objectTool;
+  /** The tool a pointer is using right now. */
+  toolOf(src: PointerSource): Tool {
+    return modeTool(this.modes[src]);
+  }
+
+  /** Is any pointer in Edit mode? */
+  get editing(): boolean {
+    return this.selected !== null;
+  }
+
+  /** Badge names: the hands are L/R by the dominant-hand setting. */
+  names(): Record<PointerSource, string> {
+    const d = this.ctx.settings.dominant === 'Left' ? 'L' : 'R';
+    return { mouse: '🖱', dominant: d, off: d === 'L' ? 'R' : 'L' };
+  }
+
+  /** The shown pointers' modes (HUD mode line) and the hint to show. */
+  summary(): { items: ModeSummary[]; hint: string } {
+    const names = this.names();
+    const items = this.shown.map((source) => {
+      const info = toolInfo(this.toolOf(source));
+      return { source, name: names[source], icon: info.icon, label: info.label, edit: this.modes[source].editing };
+    });
+    const hintSrc = this.shown.includes(this.lastChanged) ? this.lastChanged : this.shown[0];
+    return { items, hint: toolInfo(this.toolOf(hintSrc)).hint };
   }
 
   get busy(): boolean {
@@ -103,17 +155,20 @@ export class ToolManager {
   /** Can't switch tools/modes while carrying/resizing something (a swallowed press or camera drag is fine). */
   private canSwitch(): boolean {
     if (this.two?.it instanceof TwoHandScale) return false;
-    return ![...this.single.values()].some((it) => it.blockId !== undefined && !(it instanceof Touch));
+    return ![...this.single.values()].some(
+      (it) => (it.blockId !== undefined && !(it instanceof Touch)) || it instanceof BoxMove || it instanceof BoxScale,
+    );
   }
 
   private notify(): void {
     const sel = this.selected !== null ? this.ctx.store.get(this.selected) : undefined;
     this.bar.render({
-      mode: this.editorMode,
-      tool: this.tool,
-      shape: this.createShape,
+      modes: this.modes,
+      shown: this.shown,
+      names: this.names(),
       physicsOn: this.physicsOn,
       wreck: sel && sel.kind !== 'wall' ? sel.wreck : null,
+      box: this.sel.exists ? (this.sel.draft ? 'draft' : 'set') : 'none',
       selection: sel ? `${sel.kind === 'wall' ? 'Wall' : 'Block'} ${sel.id}` : '',
       color: sel?.color ?? '',
     });
@@ -128,14 +183,18 @@ export class ToolManager {
   private onBar(a: BarAction): void {
     switch (a.type) {
       case 'tool':
-        this.setTool(a.tool);
+        this.setTool(a.src, a.tool);
         break;
-      case 'shape':
+      case 'shape': {
         if (!this.canSwitch()) break;
-        this.createShape = a.shape;
-        this.objectTool = 'create';
+        const m = this.modes[a.src];
+        m.createShape = a.shape;
+        m.objectTool = 'create';
+        this.leaveEdit(a.src);
+        this.lastChanged = a.src;
         this.notify();
         break;
+      }
       case 'physics':
         this.setScenePhysics(!this.physicsOn);
         break;
@@ -148,56 +207,122 @@ export class ToolManager {
       case 'exitEdit':
         this.exitEdit();
         break;
+      case 'boxDelete':
+        if (this.sel.busy || !this.canSwitch()) break;
+        this.sel.deleteAll(this.ctx);
+        this.notify();
+        break;
+      case 'boxDuplicate':
+        if (this.sel.busy || !this.canSwitch()) break;
+        this.sel.duplicate(this.ctx);
+        this.notify();
+        break;
+      case 'boxClear':
+        this.clearBox();
+        break;
     }
   }
 
-  setTool(t: Tool): boolean {
+  /**
+   * Set one pointer's tool. An Edit tool makes it join Edit on the selected block (refused when
+   * nothing is selected); an Object tool takes it out of Edit.
+   */
+  setTool(src: PointerSource, t: Tool): boolean {
     if (!this.canSwitch()) return false;
-    if (this.editorMode === 'edit') {
-      if (!EDIT_TOOLS.some((x) => x.id === t)) return false;
-      this.editTool = t as EditTool;
-    } else {
-      if (!OBJECT_TOOLS.some((x) => x.id === t)) return false;
-      this.objectTool = t as ObjectTool;
-    }
+    const m = this.modes[src];
+    if (isEditTool(t)) {
+      if (this.selected === null) return false;
+      m.editing = true;
+      m.editTool = t;
+    } else if (isObjectTool(t)) {
+      m.objectTool = t;
+      this.leaveEdit(src);
+    } else return false;
+    this.lastChanged = src;
     this.notify();
     return true;
   }
 
-  /** Number keys pick from whichever bar is showing. */
+  /** Number keys pick the mouse's tool from the group it's in. */
   setToolByKey(key: string): boolean | null {
-    const list = this.editorMode === 'edit' ? EDIT_TOOLS : OBJECT_TOOLS;
+    const list = this.modes.mouse.editing ? EDIT_TOOLS : OBJECT_TOOLS;
     const t = (list as { id: Tool; key: string }[]).find((x) => x.key === key);
-    return t ? this.setTool(t.id) : null;
+    return t ? this.setTool('mouse', t.id) : null;
   }
 
-  enterEdit(id: number): boolean {
+  /**
+   * `src` enters Edit on block `id`. Another block already selected? The selection moves, and
+   * the pointers editing it follow (keeping their Edit tools).
+   */
+  enterEdit(id: number, src: PointerSource = 'mouse'): boolean {
     if (!this.canSwitch() || !this.ctx.store.get(id)) return false;
-    if (this.editorMode === 'edit') this.exitEdit();
-    this.selected = id;
-    this.editorMode = 'edit';
-    this.editTool = 'resize';
+    if (this.selected !== id) {
+      this.releaseSelected();
+      this.selected = id;
+      this.ctx.world.showRings(null, -1);
+    }
     this.ctx.physics.hold(id); // frozen while editing
+    const m = this.modes[src];
+    if (!m.editing) {
+      m.editing = true;
+      m.editTool = 'resize';
+    }
+    this.lastChanged = src;
     this.notify();
     return true;
   }
 
+  /** "← Object" / Tab: every pointer leaves Edit mode. */
   exitEdit(): boolean {
-    if (this.editorMode !== 'edit') return false;
+    if (this.selected === null) return false;
     if (!this.canSwitch()) return false;
+    this.releaseSelected();
+    this.clearSelection();
+    return true;
+  }
+
+  /** Tab: edit the hovered block, or take everyone back to Object mode. */
+  toggleEdit(): boolean {
+    if (this.selected !== null) return this.exitEdit();
+    return this.hoverMouse !== null && this.enterEdit(this.hoverMouse, 'mouse');
+  }
+
+  /** One pointer leaves Edit; the last one out clears the selection. */
+  private leaveEdit(src: PointerSource): void {
+    if (!this.modes[src].editing) return;
+    this.modes[src].editing = false;
+    if (this.selected !== null && !SOURCES.some((s) => this.modes[s].editing)) {
+      this.releaseSelected();
+      this.clearSelection();
+    }
+  }
+
+  /** Drop the box selection (Clear, Esc, undo/redo/load). Refused while it's being worked. */
+  clearBox(): boolean {
+    if (this.sel.busy) return false;
+    if (!this.sel.exists) return true;
+    this.sel.clear(this.ctx);
+    this.notify();
+    return true;
+  }
+
+  /** Which handle of the box selection a pointer is on: 1..6 face arrows, 7..14 corners, else -1. */
+  private boxAim(p: Pointer): number {
+    if (!this.sel.ready) return -1;
+    return this.ctx.world.pickSelHandle(this.sel.box!, p.ndc, p.source === 'mouse' ? BOX_HANDLE_PX.mouse : BOX_HANDLE_PX.hand);
+  }
+
+  /** Unfreeze the selected block (it falls again if it's physics). */
+  private releaseSelected(): void {
     const b = this.selected !== null ? this.ctx.store.get(this.selected) : undefined;
     if (b) this.ctx.physics.release(b.id, b.dynamic ? new Vector3() : undefined);
-    this.selected = null;
-    this.editorMode = 'object';
-    this.ctx.world.showRings(null, -1);
-    this.notify();
-    return true;
   }
 
-  /** Tab: edit the hovered block, or go back to Object mode. */
-  toggleEdit(): boolean {
-    if (this.editorMode === 'edit') return this.exitEdit();
-    return this.hoverMouse !== null && this.enterEdit(this.hoverMouse);
+  private clearSelection(): void {
+    this.selected = null;
+    for (const s of SOURCES) this.modes[s].editing = false;
+    this.ctx.world.showRings(null, -1);
+    this.notify();
   }
 
   recolor(color: string): void {
@@ -246,13 +371,9 @@ export class ToolManager {
     const dt = Math.min(100, Math.max(0, now - this.lastNow));
     this.lastNow = now;
 
-    // The edited block vanished (undo, load, delete): back to Object mode.
-    if (this.editorMode === 'edit' && (this.selected === null || !this.ctx.store.get(this.selected))) {
-      this.selected = null;
-      this.editorMode = 'object';
-      this.ctx.world.showRings(null, -1);
-      this.notify();
-    }
+    // The edited block vanished (undo, load, delete): everyone back to Object mode.
+    if (this.selected !== null && !this.ctx.store.get(this.selected)) this.clearSelection();
+    this.updateShown(mouse, dom, off, now);
 
     this.dwell(dom, off, dt);
 
@@ -277,7 +398,7 @@ export class ToolManager {
           it.end(now);
           this.single.delete(p.source);
           // A quick tap on a block in Move: remember it, a second one enters Edit.
-          if (it instanceof Grab && !it.moved && now - it.t0 < TAP_MS) this.lastTap.set(p.source, { id: it.blockId, t: now });
+          if (it instanceof Grab && it.tapped) this.lastTap.set(p.source, { id: it.blockId, t: now, ...it.press });
         }
       }
     }
@@ -294,9 +415,25 @@ export class ToolManager {
     }
 
     // Keep the edited block frozen (interactions release it when they end; undo rebuilds bodies).
-    if (this.editorMode === 'edit' && this.selected !== null) this.ctx.physics.hold(this.selected);
+    if (this.selected !== null) this.ctx.physics.hold(this.selected);
+    // ...and the box selection's physics members.
+    this.sel.hold(this.ctx);
 
     this.updateVisuals(mouse, [dom, off]);
+    this.notify(); // badges follow which pointers are around (the bar and HUD skip no-op redraws)
+  }
+
+  /** Hands show on the bar while tracked (and a while after); the mouse when no hand is, or it just moved. */
+  private updateShown(mouse: Pointer, dom: Pointer, off: Pointer, now: number): void {
+    for (const h of [dom, off]) if (h.visible) this.lastSeen[h.source] = now;
+    if (mouse.visible && (mouse.ndc.x !== this.lastMouse.x || mouse.ndc.y !== this.lastMouse.y || mouse.pressed)) {
+      if (!Number.isNaN(this.lastMouse.x)) this.lastSeen.mouse = now;
+      this.lastMouse = { x: mouse.ndc.x, y: mouse.ndc.y };
+    }
+    const handNow = dom.visible || off.visible;
+    this.shown = SOURCES.filter((s) =>
+      s === 'mouse' ? !handNow || now - this.lastSeen.mouse < MOUSE_SHOWN_MS : now - this.lastSeen[s] < HAND_SHOWN_MS,
+    );
   }
 
   // -------------------------------------------------------------------- fingertip dwell
@@ -320,7 +457,10 @@ export class ToolManager {
   }
 
   private blockInUse(id: number): boolean {
-    for (const it of this.single.values()) if (it.blockId === id) return true;
+    for (const it of this.single.values()) {
+      if (it.blockId === id) return true;
+      if ((it instanceof BoxMove || it instanceof BoxScale) && it.memberIds.includes(id)) return true;
+    }
     return this.two?.it.blockId === id;
   }
 
@@ -356,17 +496,18 @@ export class ToolManager {
       // Pinching an on-screen button with a hand clicks it.
       const el = this.buttonAt(p);
       if (el) {
-        el.click();
+        this.dweller.clickAs(el, p.source);
         return new Noop();
       }
     }
     const { ctx } = this;
     const nothing = () => new OrbitDrag(ctx, p);
+    const mode = this.modes[p.source];
 
-    if (this.editorMode === 'edit') {
+    if (mode.editing) {
       const sel = this.selected;
       if (sel === null || !ctx.store.get(sel) || this.blockInUse(sel)) return nothing();
-      switch (this.editTool) {
+      switch (mode.editTool) {
         case 'resize': {
           const h = this.resizeAim(p);
           if (h < 0) return nothing();
@@ -386,21 +527,24 @@ export class ToolManager {
 
     const aim: Aim = { hit: this.pickFor(p), handle: CENTER };
     const hit = aim.hit && ctx.store.get(aim.hit.id) ? aim.hit : null;
-    if (hit && this.blockInUse(hit.id) && this.objectTool !== 'create') return new Noop();
+    if (hit && this.blockInUse(hit.id) && mode.objectTool !== 'create' && mode.objectTool !== 'select') return new Noop();
 
-    switch (this.objectTool) {
+    switch (mode.objectTool) {
       case 'move': {
-        if (!hit) return nothing();
+        // Double-pinch: matched by block or by screen distance, since a hand's second pinch
+        // often picks the neighbouring block (or nothing) as the pinch point slides.
         const tap = this.lastTap.get(p.source);
         this.lastTap.delete(p.source);
-        if (tap && tap.id === hit.id && now - tap.t < DOUBLE_TAP_MS) {
-          this.enterEdit(hit.id);
+        const s = p.screen();
+        if (tap && ctx.store.get(tap.id) && !this.blockInUse(tap.id) && isDoubleTap(tapLimits(p.source), tap, now, s.x, s.y, hit?.id ?? null)) {
+          this.enterEdit(tap.id, p.source);
           return new Noop();
         }
+        if (!hit) return nothing();
         return new Grab(ctx, hit.id, p, hit.point, now);
       }
       case 'create': {
-        if (this.createShape === 'wall') {
+        if (mode.createShape === 'wall') {
           const g = ctx.world.intersectGround(p.ray);
           if (!g || Math.abs(g.x) > GRID_HALF || Math.abs(g.z) > GRID_HALF) return nothing();
           return new WallDraw(ctx, p, g);
@@ -412,7 +556,27 @@ export class ToolManager {
         const b = ctx.store.add({ pos: [spawn.x, spawn.y, spawn.z], color: ctx.settings.color, dynamic: this.physicsOn });
         const g = new Grab(ctx, b.id, p, spawn, now);
         g.moved = true;
+        g.tappable = false;
         return g;
+      }
+      case 'select': {
+        const { sel } = this;
+        if (sel.busy) return nothing(); // another pointer is working the box
+        if (sel.draft) return new BoxHeight(ctx, p, sel);
+        if (sel.ready) {
+          // With a box up, a pinch only works its handles; missing them just changes the view.
+          // (Clear it first to draw a new one.)
+          const h = this.boxAim(p);
+          if (h >= 1 && h <= 6) return new BoxMove(ctx, p, sel, h);
+          if (h >= 7) return new BoxScale(ctx, p, sel, h);
+          return nothing();
+        }
+        // A new footprint, on the ground (or under the block that's pointed at).
+        const g = ctx.world.pick(p.ray)?.point ?? ctx.world.intersectGround(p.ray);
+        if (!g || Math.abs(g.x) > GRID_HALF || Math.abs(g.z) > GRID_HALF) return nothing();
+        const it = new BoxFootprint(ctx, p, sel, g);
+        this.notify();
+        return it;
       }
       case 'delete': {
         if (!hit) return nothing();
@@ -433,12 +597,16 @@ export class ToolManager {
     const { ctx } = this;
     let two: Interaction | null = null;
 
-    const editResize = this.editorMode === 'edit' && this.editTool === 'resize';
-    if (otherIt instanceof OrbitDrag && !this.pickFor(p) && !(editResize && this.resizeAim(p) >= 0)) {
+    if (otherIt instanceof OrbitDrag && !this.pickFor(p) && !(this.resizing(p.source) && this.resizeAim(p) >= 0)) {
       // Both hands pinching empty space: pan + zoom.
       otherIt.end();
       two = new TwoHandPan(ctx, other, p);
-    } else if (editResize && (otherIt as Interaction).blockId === this.selected && this.selected !== null) {
+    } else if (
+      this.resizing(p.source) &&
+      this.resizing(other.source) &&
+      (otherIt as Interaction).blockId === this.selected &&
+      this.selected !== null
+    ) {
       // Edit → Resize, both hands: spread/squeeze resizes the block. End the first hand's
       // action first (commits it as its own undo step), then start the resize fresh.
       const id = this.selected;
@@ -510,35 +678,65 @@ export class ToolManager {
   }
 
   deleteHovered(): void {
-    const id = this.editorMode === 'edit' ? this.selected : this.hoverMouse;
+    const id = this.modes.mouse.editing ? this.selected : this.hoverMouse;
     if (id === null || this.busy) return;
     this.instant(() => this.ctx.store.remove(id));
   }
 
   // -------------------------------------------------------------------- visuals
 
+  private resizing(src: PointerSource): boolean {
+    const m = this.modes[src];
+    return m.editing && m.editTool === 'resize';
+  }
+
+  private rotating(src: PointerSource): boolean {
+    const m = this.modes[src];
+    return m.editing && m.editTool === 'rotate';
+  }
+
   private updateVisuals(mouse: Pointer, hands: Pointer[]): void {
     const { world } = this.ctx;
     const hl = new Map<number, number>();
-    const color = toolInfo(this.tool).highlight;
-    const edit = this.editorMode === 'edit';
+    const colorOf = (src: PointerSource) => toolInfo(this.toolOf(src)).highlight;
+    const sel = this.selected !== null ? this.ctx.store.get(this.selected) ?? null : null;
 
     this.hoverMouse = mouse.visible ? world.pick(mouse.ray)?.id ?? null : null;
-    if (!edit && this.hoverMouse !== null && !this.single.has('mouse')) hl.set(this.hoverMouse, color);
+    const selecting = (src: PointerSource) => this.toolOf(src) === 'select';
+    if (!this.modes.mouse.editing && !selecting('mouse') && this.hoverMouse !== null && !this.single.has('mouse')) hl.set(this.hoverMouse, colorOf('mouse'));
 
+    // Box selection: its frame, members, and (for pointers in Select) its handles.
+    const boxActive = new Set<number>();
+    let boxHandles = false;
+    for (const p of [mouse, ...hands]) {
+      if (!selecting(p.source) || (p.source !== 'mouse' && !p.visible)) continue;
+      boxHandles = true;
+      const it = this.single.get(p.source);
+      if (it instanceof BoxMove || it instanceof BoxScale) boxActive.add(it.handle);
+      else if (!it) {
+        const h = this.boxAim(p);
+        if (h > 0) boxActive.add(h);
+      }
+    }
+    world.showSelBox(this.sel.view ?? this.sel.box, this.sel.draft, boxHandles, boxActive);
+    for (const id of this.sel.ids) hl.set(id, BOX_HL);
+
+    // Rotation rings: shown while any pointer around is in Edit → Rotate.
     let ring = -1;
     let drag: RingDrag | null = null;
+    let rotateShown = false;
     for (const p of [mouse, ...hands]) {
       const it = this.single.get(p.source);
       if (it instanceof RingDrag) drag = it;
-      else if (ring < 0 && !it && p.visible && edit && this.editTool === 'rotate') ring = this.ringAim(p);
+      else if (ring < 0 && !it && p.visible && this.rotating(p.source)) ring = this.ringAim(p);
+      if ((p.source === 'mouse' || p.visible) && this.rotating(p.source)) rotateShown = true;
     }
     if (drag) ring = drag.axis;
-    const sel = this.selected !== null ? this.ctx.store.get(this.selected) ?? null : null;
     // While a ring is being dragged, only that ring shows, with the angle next to the block.
-    world.showRings(edit && this.editTool === 'rotate' ? sel : null, ring, !!drag);
+    world.showRings(rotateShown || drag ? sel : null, ring, !!drag);
     world.showAngle(drag ? drag.center : null, drag?.angleDeg, drag?.snappedNow);
 
+    const names = this.names();
     this.showHandlesFor('mouse', mouse);
     for (const h of hands) {
       const role = h.source as HandSource;
@@ -547,20 +745,24 @@ export class ToolManager {
         world.setCursor(role, null, false);
         continue;
       }
+      const m = this.modes[role];
       const acting = this.single.has(role) || !!this.two?.members.includes(role);
       let hover: number | null = null;
       if (!acting) {
-        if (edit) hover = this.selected !== null && this.pickFor(h)?.id === this.selected ? this.selected : null;
+        if (m.editing) hover = this.selected !== null && this.pickFor(h)?.id === this.selected ? this.selected : null;
+        else if (selecting(role)) hover = this.boxAim(h) > 0 ? -1 : null; // on a box handle
         else hover = this.pickFor(h)?.id ?? null;
       }
-      if (hover !== null && !edit) hl.set(hover, color);
-      world.setCursor(role, h.ray.at(cursorDistance(this.ctx, h), new Vector3()), h.pressed, hover !== null);
+      if (hover !== null && hover >= 0 && !m.editing) hl.set(hover, colorOf(role));
+      const info = toolInfo(this.toolOf(role));
+      const pos = h.ray.at(cursorDistance(this.ctx, h), new Vector3());
+      world.setCursor(role, pos, h.pressed, hover !== null, info.highlight, `${names[role]} ${info.icon}`);
     }
 
     for (const it of [...this.single.values(), this.two?.it]) {
       if (it?.blockId !== undefined) hl.set(it.blockId, 0x9fb7ff);
     }
-    if (edit && this.selected !== null) hl.set(this.selected, SELECTED_HL);
+    if (this.selected !== null) hl.set(this.selected, SELECTED_HL);
     this.ctx.highlights = hl;
   }
 
@@ -570,10 +772,8 @@ export class ToolManager {
     const it = this.single.get(slot);
     if (it instanceof HandleDrag) return world.showHandles(slot, store.get(it.blockId) ?? null, it.handle);
     const sel = this.selected !== null ? store.get(this.selected) ?? null : null;
-    const show = this.editorMode === 'edit' && this.editTool === 'resize' && sel && (slot === 'mouse' || p.visible);
+    const show = sel && this.resizing(slot) && (slot === 'mouse' || p.visible);
     if (!show) return world.showHandles(slot, null, -1);
-    // Draw the set once (the mouse's), and let hands only mark their own aim.
-    if (slot !== 'mouse' && !p.visible) return world.showHandles(slot, null, -1);
     const free = !it && !this.two?.members.includes(slot as HandSource);
     world.showHandles(slot, sel, free && p.visible ? this.resizeAim(p) : -1);
   }

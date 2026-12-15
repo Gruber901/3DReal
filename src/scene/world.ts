@@ -2,6 +2,7 @@ import {
   AmbientLight,
   BoxGeometry,
   Color,
+  ConeGeometry,
   DirectionalLight,
   EdgesGeometry,
   Fog,
@@ -29,6 +30,7 @@ import {
 import { WRECK_COLOR, type Block, type BlockStore } from './blocks';
 import { HANDLE_SIGNS, handleKind, handleVisible, handleWorld, type HandleKind } from './handles';
 import { OrbitRig } from './orbitRig';
+import { boxAsBlock, boxCenter, boxSize, type SelBox } from './selBox';
 
 export interface PickHit {
   id: number;
@@ -48,6 +50,18 @@ const RING_COLORS = [0xff4d5e, 0x4dff88, 0x4d8dff];
 const AXES = [new Vector3(1, 0, 0), new Vector3(0, 1, 0), new Vector3(0, 0, 1)];
 const Z = new Vector3(0, 0, 1);
 const HANDLE_COLORS: Record<HandleKind, number> = { center: 0x38e1ff, face: 0xffc233, corner: 0xff5fa2 };
+const arrowGeo = new ConeGeometry(0.55, 1.4, 18).translate(0, 0.7, 0);
+const UP = new Vector3(0, 1, 0);
+/** Box select: the selection's frame color, and the draft's (footprint waiting for its height). */
+const SEL_COLOR = 0x38e1ff;
+const SEL_DRAFT = 0xffffff;
+
+interface SelVisual {
+  fill: Mesh;
+  edges: LineSegments;
+  /** Indexed by handle: 1..6 face arrows, 7..14 corner dots (0 unused). */
+  handles: Mesh[];
+}
 
 export class World {
   readonly renderer: WebGLRenderer;
@@ -59,9 +73,12 @@ export class World {
   private groundPlane = new Plane(new Vector3(0, 1, 0), 0);
   readonly ghost: Mesh;
   readonly cursors: Record<'dominant' | 'off', Mesh>;
+  /** Tag next to each hand cursor: which hand, and its tool's icon. */
+  private cursorTags: Record<'dominant' | 'off', HTMLDivElement>;
   private handleSets = new Map<string, Mesh[]>();
   private rings: Mesh[];
   private angleLabel: HTMLDivElement;
+  private sel: SelVisual | null = null;
 
   constructor(container: HTMLElement) {
     this.renderer = new WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -114,6 +131,13 @@ export class World {
       return m;
     };
     this.cursors = { dominant: cursor(0x38e1ff), off: cursor(0xffa53d) };
+    const tag = (role: string) => {
+      const el = document.createElement('div');
+      el.className = `cursor-tag ${role}`;
+      container.appendChild(el);
+      return el;
+    };
+    this.cursorTags = { dominant: tag('dominant'), off: tag('off') };
 
     this.rings = RING_COLORS.map((c) => {
       const m = new Mesh(ringGeo, new MeshBasicMaterial({ color: c, transparent: true, opacity: 0.8, depthTest: false }));
@@ -254,17 +278,39 @@ export class World {
     this.ghost.scale.set(size[0] + 0.02, size[1] + 0.02, size[2] + 0.02);
   }
 
-  /** Hand cursor; turns white and grows when it's over a block it would grab. */
-  setCursor(role: 'dominant' | 'off', pos: Vector3 | null, pinched: boolean, hovering = false): void {
+  /**
+   * Hand cursor, tinted with its tool's color and tagged with `tag` (hand + tool icon); turns
+   * white and grows when it's over a block it would grab.
+   */
+  setCursor(role: 'dominant' | 'off', pos: Vector3 | null, pinched: boolean, hovering = false, tint?: number, tag = ''): void {
     const c = this.cursors[role];
     c.visible = !!pos;
+    const t = this.cursorTags[role];
+    t.style.display = pos && tag ? 'block' : 'none';
     if (!pos) return;
+    if (tag) {
+      const p = pos.clone().project(this.camera);
+      t.style.left = `${((p.x + 1) / 2) * window.innerWidth}px`;
+      t.style.top = `${((1 - p.y) / 2) * window.innerHeight}px`;
+      if (t.dataset.tag !== tag) {
+        // "R ✋": the hand's letter, then its tool's icon (drawn a bit larger).
+        t.dataset.tag = tag;
+        const [who, ...ico] = tag.split(' ');
+        t.innerHTML = '';
+        const w = document.createElement('b');
+        w.textContent = who;
+        const i = document.createElement('span');
+        i.className = 'ico';
+        i.textContent = ico.join(' ');
+        t.append(w, i);
+      }
+    }
     c.position.copy(pos);
     const s = Math.max(0.08, pos.distanceTo(this.camera.position) * 0.012) * (pinched ? 0.7 : hovering ? 1.35 : 1);
     c.scale.setScalar(s);
     const m = c.material as MeshBasicMaterial;
     m.opacity = pinched ? 1 : hovering ? 0.95 : 0.6;
-    m.color.setHex(hovering && !pinched ? 0xffffff : role === 'dominant' ? 0x38e1ff : 0xffa53d);
+    m.color.setHex(hovering && !pinched ? 0xffffff : tint ?? (role === 'dominant' ? 0x38e1ff : 0xffa53d));
   }
 
   /**
@@ -296,6 +342,106 @@ export class World {
       mat.color.setHex(on ? 0xffffff : HANDLE_COLORS[handleKind(i)]);
       mat.opacity = on ? 1 : 0.75;
     });
+  }
+
+  /**
+   * Box select: draw the selection box (null hides it). A `draft` (footprint waiting for its
+   * height) is a plain white frame; a finished box also gets its handles when `handles` is set:
+   * face arrows (move along that axis, colored by axis) and corner dots (scale), with the
+   * handles in `active` drawn larger and white.
+   */
+  showSelBox(box: SelBox | null, draft: boolean, handles: boolean, active: Set<number>): void {
+    if (!box) {
+      if (this.sel) {
+        this.sel.fill.visible = this.sel.edges.visible = false;
+        this.sel.handles.forEach((m) => (m.visible = false));
+      }
+      return;
+    }
+    const v = this.selVisual();
+    const c = boxCenter(box);
+    const size = boxSize(box);
+    for (const o of [v.fill, v.edges]) {
+      o.visible = true;
+      o.position.set(...c);
+      o.scale.set(size[0] + 0.04, size[1] + 0.04, size[2] + 0.04);
+    }
+    (v.edges.material as LineBasicMaterial).color.setHex(draft ? SEL_DRAFT : SEL_COLOR);
+    (v.fill.material as MeshBasicMaterial).opacity = draft ? 0.05 : 0.08;
+    const b = boxAsBlock(box);
+    const cam = this.camera.position;
+    for (let i = 1; i < HANDLE_SIGNS.length; i++) {
+      const m = v.handles[i];
+      m.visible = handles && !draft && handleVisible(b, i, cam);
+      if (!m.visible) continue;
+      handleWorld(b, i, m.position);
+      const on = active.has(i);
+      const k = this.selHandleScale(m.position) * (on ? 1.45 : 1);
+      const mat = m.material as MeshBasicMaterial;
+      if (handleKind(i) === 'face') {
+        const s = HANDLE_SIGNS[i];
+        const dir = new Vector3(...s);
+        m.quaternion.setFromUnitVectors(UP, dir);
+        m.position.addScaledVector(dir, k * 0.6);
+        m.scale.setScalar(k * 2);
+        mat.color.setHex(on ? 0xffffff : RING_COLORS[s.findIndex((x) => x !== 0)]);
+      } else {
+        m.scale.setScalar(k * 0.75);
+        mat.color.setHex(on ? 0xffffff : HANDLE_COLORS.corner);
+      }
+      mat.opacity = on ? 1 : 0.85;
+    }
+  }
+
+  /** On-screen size unit of the box handles at `at` (they keep a steady size on screen). */
+  private selHandleScale(at: Vector3): number {
+    return Math.max(0.05, at.distanceTo(this.camera.position) * 0.011);
+  }
+
+  /**
+   * Which handle of the selection box is under screen point `ndc`: the nearest visible one
+   * within `radiusPx` of where it's drawn (a face arrow's middle, or a corner dot), else -1.
+   */
+  pickSelHandle(box: SelBox, ndc: { x: number; y: number }, radiusPx: number): number {
+    const b = boxAsBlock(box);
+    const cam = this.camera.position;
+    const halfW = window.innerWidth / 2;
+    const halfH = window.innerHeight / 2;
+    let best = -1;
+    let bestD = radiusPx;
+    const p = new Vector3();
+    for (let i = 1; i < HANDLE_SIGNS.length; i++) {
+      if (!handleVisible(b, i, cam)) continue;
+      handleWorld(b, i, p);
+      // The arrow is drawn from 0.6k to 3.4k out of the face: aim at its middle.
+      if (handleKind(i) === 'face') p.addScaledVector(new Vector3(...HANDLE_SIGNS[i]), this.selHandleScale(p) * 2);
+      const s = p.clone().project(this.camera);
+      if (s.z > 1) continue;
+      // Arrows (move) win near-ties with corner dots (scale), so aiming at an arrow never scales.
+      const d = Math.hypot((s.x - ndc.x) * halfW, (s.y - ndc.y) * halfH) - (handleKind(i) === 'face' ? 12 : 0);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  private selVisual(): SelVisual {
+    if (this.sel) return this.sel;
+    const fill = new Mesh(boxGeo, new MeshBasicMaterial({ color: SEL_COLOR, transparent: true, opacity: 0.08, depthWrite: false }));
+    const edges = new LineSegments(edgeGeo, new LineBasicMaterial({ color: SEL_COLOR, transparent: true, opacity: 0.95, depthTest: false }));
+    edges.renderOrder = 8;
+    const handles = HANDLE_SIGNS.map((_, i) => {
+      const m = new Mesh(i <= 6 ? arrowGeo : handleGeo, new MeshBasicMaterial({ transparent: true, depthTest: false }));
+      m.renderOrder = 9;
+      m.visible = false;
+      this.scene.add(m);
+      return m;
+    });
+    this.scene.add(fill, edges);
+    this.sel = { fill, edges, handles };
+    return this.sel;
   }
 
   /** Ring radius for a block: clears its corners a little. */

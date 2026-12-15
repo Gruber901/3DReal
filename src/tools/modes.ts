@@ -1,6 +1,10 @@
-/** Blender-style: Object mode works on the whole scene, Edit mode on one selected block. */
+/**
+ * Blender-style: Object mode works on the whole scene, Edit mode on the one selected block.
+ * Every pointer (mouse, each hand) has its own mode: one hand can Move while the other Deletes,
+ * or Rotate the selected block while the other keeps building.
+ */
 export type EditorMode = 'object' | 'edit';
-export type ObjectTool = 'move' | 'create' | 'delete';
+export type ObjectTool = 'move' | 'create' | 'delete' | 'select';
 export type EditTool = 'resize' | 'rotate' | 'recolor';
 export type Tool = ObjectTool | EditTool;
 export type CreateShape = 'cube' | 'wall';
@@ -15,7 +19,7 @@ export interface ToolInfo<T extends Tool = Tool> {
   highlight: number;
 }
 
-const PICK = 'Point your index finger at the top bar and hold until a button fills (or pinch it).';
+const PICK = 'Each hand picks its own tool: point its index finger at the top bar and hold until a button fills (or pinch it).';
 
 export const OBJECT_TOOLS: ToolInfo<ObjectTool>[] = [
   {
@@ -41,6 +45,14 @@ export const OBJECT_TOOLS: ToolInfo<ObjectTool>[] = [
     key: '3',
     highlight: 0xff3030,
     hint: 'Pinch a block or wall to delete it. Pinch empty space: orbit + zoom.',
+  },
+  {
+    id: 'select',
+    label: 'Select',
+    icon: '⬚',
+    key: '4',
+    highlight: 0x38e1ff,
+    hint: 'Pinch the ground and drag to outline an area, then pinch again and raise/lower your hand to set the height: everything inside is selected. Arrows slide it along that axis, pink corner dots scale it (other pinches just move the view). Bar: Delete all, Duplicate, Clear (Esc) — clear it to draw a new box.',
   },
 ];
 
@@ -80,3 +92,18 @@ export const PALETTE =['#4f9dff', '#ff6b6b', '#ffd166', '#06d6a0', '#b388ff', '#
 
 export const toolInfo = (t: Tool): ToolInfo =>
   (OBJECT_TOOLS as ToolInfo[]).concat(EDIT_TOOLS).find((x) => x.id === t)!;
+
+/** One pointer's mode. Edit mode always works on `ToolManager.selected`, shared by all pointers. */
+export interface PointerMode {
+  objectTool: ObjectTool;
+  createShape: CreateShape;
+  editing: boolean;
+  editTool: EditTool;
+}
+
+export const newPointerMode = (): PointerMode => ({ objectTool: 'move', createShape: 'cube', editing: false, editTool: 'resize' });
+
+export const modeTool = (m: PointerMode): Tool => (m.editing ? m.editTool : m.objectTool);
+
+export const isEditTool = (t: Tool): t is EditTool => EDIT_TOOLS.some((x) => x.id === t);
+export const isObjectTool = (t: Tool): t is ObjectTool => OBJECT_TOOLS.some((x) => x.id === t);
