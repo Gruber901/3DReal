@@ -49,7 +49,7 @@ async function main(): Promise<void> {
   const hands = new HandInput(settings);
 
   const replaceScene = (blocks: BlockJSON[]) => {
-    if (tools.busy) return;
+    if (tools.busy || !tools.clearBox()) return;
     history.begin();
     store.load(blocks);
     physics.reset();
@@ -93,10 +93,10 @@ async function main(): Promise<void> {
   const onAction = async (a: HudAction) => {
     switch (a) {
       case 'undo':
-        if (!tools.busy && history.undo()) hud.flash('Undo');
+        if (!tools.busy && tools.clearBox() && history.undo()) hud.flash('Undo');
         break;
       case 'redo':
-        if (!tools.busy && history.redo()) hud.flash('Redo');
+        if (!tools.busy && tools.clearBox() && history.redo()) hud.flash('Redo');
         break;
       case 'save':
         saveLocal(store);
@@ -202,6 +202,7 @@ async function main(): Promise<void> {
       if (!tools.toggleEdit() && !tools.editing) hud.flash('Point the mouse at a block, then press Tab to edit it');
     } else if (k === 'escape') {
       hud.toggleHelp(false);
+      tools.clearBox();
     } else if (k === 'delete' || k === 'backspace') tools.deleteHovered();
     else if (k === 'p') {
       if (tools.setScenePhysics(!tools.physicsOn)) hud.flash(tools.physicsOn ? 'Physics on' : 'Physics off: blocks frozen onto the grid');

@@ -182,6 +182,7 @@ export class Hud {
         <li><b>Left menu</b> (☰, same point-and-hold): Undo, Redo, Calibrate depth, Reset scene (back to the original scene, asks first)</li>
         <li><b>Pinch on a block</b>: the tool's action. <b>Move</b> carries it. The cursor turns white when a pinch would hit a block</li>
         <li><b>Double-pinch a block</b> (in Move): that hand enters <b>Edit</b> mode for that block (one selected block, shared; each hand in Edit has its own Edit tool; picking an Object tool takes that hand out). Resize: pinch a face dot (yellow) or corner dot (pink), or spread/squeeze with both hands (both in Resize). Rotate: pinch a ring and drag around it, to any angle (it clicks onto 90° when close). Recolor: pick a color in the bar. <b>Wrecking ball</b>: the block turns red and smashes what it hits while moving fast. <b>← Object</b> takes everyone back</li>
+        <li><b>Select</b>: pinch the ground and drag an area, then pinch again and raise/lower your hand to set the height: everything inside is selected. Face <b>arrows</b> slide the group, <b>pink corner dots</b> scale it; other pinches only move the view. Bar: Delete all, Duplicate, Clear (clear it to draw a new box)</li>
         <li><b>Walls</b>: Create → Wall, then pinch the ground and drag. Walls are glass barriers that stop thrown and carried blocks, and never get physics</li>
         <li><b>Pinch on empty space</b>: move to orbit the view, push toward the webcam to zoom in, pull back to zoom out</li>
         <li>Carrying a block: push your hand toward the webcam to send it deeper, pull back to bring it closer</li>
@@ -194,7 +195,7 @@ export class Hud {
       <ul>
         <li>Left-drag: tool action on a block, orbit on empty space · Right-drag: pan · Wheel: zoom · Click a top-bar button to pick the mouse's own tool · ⚙ (top right): save/load, import/export, camera, settings</li>
         <li><kbd>Shift</kbd>-drag: move a block vertically · <b>Double-click</b> a block or <kbd>Tab</kbd> over it: Edit mode · <kbd>Tab</kbd> again: everyone back to Object</li>
-        <li><kbd>1</kbd>–<kbd>3</kbd> the mouse's tool (Edit tools while it edits) · <kbd>P</kbd> physics on/off · <kbd>Del</kbd> delete</li>
+        <li><kbd>1</kbd>–<kbd>4</kbd> the mouse's tool (Edit tools while it edits) · <kbd>Esc</kbd> clear the selection box · <kbd>P</kbd> physics on/off · <kbd>Del</kbd> delete</li>
         <li><kbd>Ctrl+Z</kbd>/<kbd>Ctrl+Y</kbd> undo/redo · <kbd>Ctrl+S</kbd> save · <kbd>C</kbd> calibrate depth · <kbd>F</kbd> reset view</li>
       </ul></div></div>
       <p class="dim">Click anywhere or press H to close.</p>`,

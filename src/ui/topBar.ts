@@ -8,7 +8,10 @@ export type BarAction =
   | { type: 'physics' }
   | { type: 'color'; color: string }
   | { type: 'wreck' }
-  | { type: 'exitEdit' };
+  | { type: 'exitEdit' }
+  | { type: 'boxDelete' }
+  | { type: 'boxDuplicate' }
+  | { type: 'boxClear' };
 
 /** Bar actions that set the tool of the pointer that clicked. */
 type PickAction = { type: 'tool'; tool: Tool } | { type: 'shape'; shape: CreateShape };
@@ -28,6 +31,8 @@ export interface BarState {
   selection: string;
   /** The selected block's color. */
   color: string;
+  /** Box selection: none, a footprint waiting for its height, or a finished box. */
+  box: 'none' | 'draft' | 'set';
 }
 
 interface Marked {
@@ -68,7 +73,7 @@ export class TopBar {
     const creating = all.some((m) => !m.editing && m.objectTool === 'create');
     const recoloring = all.some((m) => m.editing && m.editTool === 'recolor');
     // Rebuild only when the set of buttons changes; badges and highlights update in place.
-    const key = JSON.stringify([creating, recoloring, s.physicsOn, s.wreck, s.selection, s.color]);
+    const key = JSON.stringify([creating, recoloring, s.physicsOn, s.wreck, s.selection, s.color, s.box]);
     if (key !== this.key) {
       this.key = key;
       this.build(s, creating, recoloring);
@@ -117,6 +122,13 @@ export class TopBar {
             'sub',
             (m) => !m.editing && m.objectTool === 'create' && m.createShape === sh.id,
           );
+      }
+      if (t.id === 'select' && s.box !== 'none') {
+        if (s.box === 'set') {
+          add('<span class="ico">🗑</span><span class="lbl">Delete all</span>', { type: 'boxDelete' }, 'sub', false, 'Delete everything in the box (one undo step)');
+          add('<span class="ico">⧉</span><span class="lbl">Duplicate</span>', { type: 'boxDuplicate' }, 'sub', false, 'Copy everything in the box one box-width over; the box moves onto the copy');
+        }
+        add('<span class="ico">✕</span><span class="lbl">Clear</span><kbd>Esc</kbd>', { type: 'boxClear' }, 'sub', false, 'Drop the selection box');
       }
     }
     add(

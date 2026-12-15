@@ -547,15 +547,22 @@ kbd {
 .cursor-tag {
   position: fixed;
   display: none;
-  transform: translate(14px, -130%);
-  padding: 1px 6px;
+  transform: translate(16px, -125%);
+  padding: 2px 9px;
   border-radius: 999px;
   background: rgba(16, 20, 30, 0.8);
-  border: 1px solid #38e1ff;
-  font-size: 12px;
+  border: 1.5px solid #38e1ff;
+  font-size: 18px;
   font-weight: 700;
+  line-height: 1.2;
   white-space: nowrap;
   pointer-events: none !important;
+}
+
+.cursor-tag .ico {
+  margin-left: 5px;
+  font-size: 22px;
+  vertical-align: -2px;
 }
 
 .cursor-tag.off {

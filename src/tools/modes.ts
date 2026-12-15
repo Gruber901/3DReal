@@ -4,7 +4,7 @@
  * or Rotate the selected block while the other keeps building.
  */
 export type EditorMode = 'object' | 'edit';
-export type ObjectTool = 'move' | 'create' | 'delete';
+export type ObjectTool = 'move' | 'create' | 'delete' | 'select';
 export type EditTool = 'resize' | 'rotate' | 'recolor';
 export type Tool = ObjectTool | EditTool;
 export type CreateShape = 'cube' | 'wall';
@@ -45,6 +45,14 @@ export const OBJECT_TOOLS: ToolInfo<ObjectTool>[] = [
     key: '3',
     highlight: 0xff3030,
     hint: 'Pinch a block or wall to delete it. Pinch empty space: orbit + zoom.',
+  },
+  {
+    id: 'select',
+    label: 'Select',
+    icon: '⬚',
+    key: '4',
+    highlight: 0x38e1ff,
+    hint: 'Pinch the ground and drag to outline an area, then pinch again and raise/lower your hand to set the height: everything inside is selected. Arrows slide it along that axis, pink corner dots scale it (other pinches just move the view). Bar: Delete all, Duplicate, Clear (Esc) — clear it to draw a new box.',
   },
 ];
 

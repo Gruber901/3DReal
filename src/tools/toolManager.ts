@@ -30,6 +30,7 @@ import {
 } from './modes';
 import { SMASH_SPEED } from '../physics/physics';
 import { isDoubleTap, tapLimits, type TapRecord } from './tap';
+import { BoxFootprint, BoxHeight, BoxMove, BoxScale, BoxSelection } from './boxSelect';
 
 type HandSource = 'dominant' | 'off';
 
@@ -37,6 +38,10 @@ type HandSource = 'dominant' | 'off';
 const GRID_HALF = 30;
 /** Emissive highlight of the block being edited. */
 const SELECTED_HL = 0xff9f1c;
+/** How close (screen px) a pointer must be to a selection-box handle to grab it. */
+const BOX_HANDLE_PX = { mouse: 30, hand: 60 };
+/** Emissive highlight of the blocks in the box selection. */
+const BOX_HL = 0x1d8fb0;
 /** A thrown wrecking ball's flight ends once it's this slow for this long (or after FLIGHT_MAX_MS). */
 const FLIGHT_SETTLE_MS = 300;
 const FLIGHT_MAX_MS = 4000;
@@ -85,6 +90,8 @@ export class ToolManager {
   readonly modes: Record<PointerSource, PointerMode> = { mouse: newPointerMode(), dominant: newPointerMode(), off: newPointerMode() };
   /** Scene physics switch: on = every block (but walls) is dynamic, and new cubes are too. */
   physicsOn = false;
+  /** Select tool: the one box selection, shared by all pointers. */
+  readonly sel = new BoxSelection();
   /** The block being edited; set exactly while at least one pointer is in Edit mode. */
   selected: number | null = null;
   /** Pointers whose badges show on the top bar / HUD right now. */
@@ -148,7 +155,9 @@ export class ToolManager {
   /** Can't switch tools/modes while carrying/resizing something (a swallowed press or camera drag is fine). */
   private canSwitch(): boolean {
     if (this.two?.it instanceof TwoHandScale) return false;
-    return ![...this.single.values()].some((it) => it.blockId !== undefined && !(it instanceof Touch));
+    return ![...this.single.values()].some(
+      (it) => (it.blockId !== undefined && !(it instanceof Touch)) || it instanceof BoxMove || it instanceof BoxScale,
+    );
   }
 
   private notify(): void {
@@ -159,6 +168,7 @@ export class ToolManager {
       names: this.names(),
       physicsOn: this.physicsOn,
       wreck: sel && sel.kind !== 'wall' ? sel.wreck : null,
+      box: this.sel.exists ? (this.sel.draft ? 'draft' : 'set') : 'none',
       selection: sel ? `${sel.kind === 'wall' ? 'Wall' : 'Block'} ${sel.id}` : '',
       color: sel?.color ?? '',
     });
@@ -196,6 +206,19 @@ export class ToolManager {
         break;
       case 'exitEdit':
         this.exitEdit();
+        break;
+      case 'boxDelete':
+        if (this.sel.busy || !this.canSwitch()) break;
+        this.sel.deleteAll(this.ctx);
+        this.notify();
+        break;
+      case 'boxDuplicate':
+        if (this.sel.busy || !this.canSwitch()) break;
+        this.sel.duplicate(this.ctx);
+        this.notify();
+        break;
+      case 'boxClear':
+        this.clearBox();
         break;
     }
   }
@@ -272,6 +295,21 @@ export class ToolManager {
       this.releaseSelected();
       this.clearSelection();
     }
+  }
+
+  /** Drop the box selection (Clear, Esc, undo/redo/load). Refused while it's being worked. */
+  clearBox(): boolean {
+    if (this.sel.busy) return false;
+    if (!this.sel.exists) return true;
+    this.sel.clear(this.ctx);
+    this.notify();
+    return true;
+  }
+
+  /** Which handle of the box selection a pointer is on: 1..6 face arrows, 7..14 corners, else -1. */
+  private boxAim(p: Pointer): number {
+    if (!this.sel.ready) return -1;
+    return this.ctx.world.pickSelHandle(this.sel.box!, p.ndc, p.source === 'mouse' ? BOX_HANDLE_PX.mouse : BOX_HANDLE_PX.hand);
   }
 
   /** Unfreeze the selected block (it falls again if it's physics). */
@@ -378,6 +416,8 @@ export class ToolManager {
 
     // Keep the edited block frozen (interactions release it when they end; undo rebuilds bodies).
     if (this.selected !== null) this.ctx.physics.hold(this.selected);
+    // ...and the box selection's physics members.
+    this.sel.hold(this.ctx);
 
     this.updateVisuals(mouse, [dom, off]);
     this.notify(); // badges follow which pointers are around (the bar and HUD skip no-op redraws)
@@ -417,7 +457,10 @@ export class ToolManager {
   }
 
   private blockInUse(id: number): boolean {
-    for (const it of this.single.values()) if (it.blockId === id) return true;
+    for (const it of this.single.values()) {
+      if (it.blockId === id) return true;
+      if ((it instanceof BoxMove || it instanceof BoxScale) && it.memberIds.includes(id)) return true;
+    }
     return this.two?.it.blockId === id;
   }
 
@@ -484,7 +527,7 @@ export class ToolManager {
 
     const aim: Aim = { hit: this.pickFor(p), handle: CENTER };
     const hit = aim.hit && ctx.store.get(aim.hit.id) ? aim.hit : null;
-    if (hit && this.blockInUse(hit.id) && mode.objectTool !== 'create') return new Noop();
+    if (hit && this.blockInUse(hit.id) && mode.objectTool !== 'create' && mode.objectTool !== 'select') return new Noop();
 
     switch (mode.objectTool) {
       case 'move': {
@@ -515,6 +558,25 @@ export class ToolManager {
         g.moved = true;
         g.tappable = false;
         return g;
+      }
+      case 'select': {
+        const { sel } = this;
+        if (sel.busy) return nothing(); // another pointer is working the box
+        if (sel.draft) return new BoxHeight(ctx, p, sel);
+        if (sel.ready) {
+          // With a box up, a pinch only works its handles; missing them just changes the view.
+          // (Clear it first to draw a new one.)
+          const h = this.boxAim(p);
+          if (h >= 1 && h <= 6) return new BoxMove(ctx, p, sel, h);
+          if (h >= 7) return new BoxScale(ctx, p, sel, h);
+          return nothing();
+        }
+        // A new footprint, on the ground (or under the block that's pointed at).
+        const g = ctx.world.pick(p.ray)?.point ?? ctx.world.intersectGround(p.ray);
+        if (!g || Math.abs(g.x) > GRID_HALF || Math.abs(g.z) > GRID_HALF) return nothing();
+        const it = new BoxFootprint(ctx, p, sel, g);
+        this.notify();
+        return it;
       }
       case 'delete': {
         if (!hit) return nothing();
@@ -640,7 +702,24 @@ export class ToolManager {
     const sel = this.selected !== null ? this.ctx.store.get(this.selected) ?? null : null;
 
     this.hoverMouse = mouse.visible ? world.pick(mouse.ray)?.id ?? null : null;
-    if (!this.modes.mouse.editing && this.hoverMouse !== null && !this.single.has('mouse')) hl.set(this.hoverMouse, colorOf('mouse'));
+    const selecting = (src: PointerSource) => this.toolOf(src) === 'select';
+    if (!this.modes.mouse.editing && !selecting('mouse') && this.hoverMouse !== null && !this.single.has('mouse')) hl.set(this.hoverMouse, colorOf('mouse'));
+
+    // Box selection: its frame, members, and (for pointers in Select) its handles.
+    const boxActive = new Set<number>();
+    let boxHandles = false;
+    for (const p of [mouse, ...hands]) {
+      if (!selecting(p.source) || (p.source !== 'mouse' && !p.visible)) continue;
+      boxHandles = true;
+      const it = this.single.get(p.source);
+      if (it instanceof BoxMove || it instanceof BoxScale) boxActive.add(it.handle);
+      else if (!it) {
+        const h = this.boxAim(p);
+        if (h > 0) boxActive.add(h);
+      }
+    }
+    world.showSelBox(this.sel.view ?? this.sel.box, this.sel.draft, boxHandles, boxActive);
+    for (const id of this.sel.ids) hl.set(id, BOX_HL);
 
     // Rotation rings: shown while any pointer around is in Edit → Rotate.
     let ring = -1;
@@ -671,9 +750,10 @@ export class ToolManager {
       let hover: number | null = null;
       if (!acting) {
         if (m.editing) hover = this.selected !== null && this.pickFor(h)?.id === this.selected ? this.selected : null;
+        else if (selecting(role)) hover = this.boxAim(h) > 0 ? -1 : null; // on a box handle
         else hover = this.pickFor(h)?.id ?? null;
       }
-      if (hover !== null && !m.editing) hl.set(hover, colorOf(role));
+      if (hover !== null && hover >= 0 && !m.editing) hl.set(hover, colorOf(role));
       const info = toolInfo(this.toolOf(role));
       const pos = h.ray.at(cursorDistance(this.ctx, h), new Vector3());
       world.setCursor(role, pos, h.pressed, hover !== null, info.highlight, `${names[role]} ${info.icon}`);
