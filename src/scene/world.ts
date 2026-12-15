@@ -16,15 +16,17 @@ import {
   PerspectiveCamera,
   Plane,
   PlaneGeometry,
+  Quaternion,
   Ray,
   Raycaster,
   Scene,
   ShadowMaterial,
   SphereGeometry,
+  TorusGeometry,
   Vector3,
   WebGLRenderer,
 } from 'three';
-import type { Block, BlockStore } from './blocks';
+import { WRECK_COLOR, type Block, type BlockStore } from './blocks';
 import { HANDLE_SIGNS, handleKind, handleVisible, handleWorld, type HandleKind } from './handles';
 import { OrbitRig } from './orbitRig';
 
@@ -39,7 +41,12 @@ const boxGeo = new BoxGeometry(1, 1, 1);
 const edgeGeo = new EdgesGeometry(boxGeo);
 const edgeStatic = new LineBasicMaterial({ color: 0x0b1020, transparent: true, opacity: 0.35 });
 const edgeDynamic = new LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85 });
+const edgeWall = new LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.7 });
 const handleGeo = new SphereGeometry(1, 12, 8);
+const ringGeo = new TorusGeometry(1, 0.03, 8, 72);
+const RING_COLORS = [0xff4d5e, 0x4dff88, 0x4d8dff];
+const AXES = [new Vector3(1, 0, 0), new Vector3(0, 1, 0), new Vector3(0, 0, 1)];
+const Z = new Vector3(0, 0, 1);
 const HANDLE_COLORS: Record<HandleKind, number> = { center: 0x38e1ff, face: 0xffc233, corner: 0xff5fa2 };
 
 export class World {
@@ -53,6 +60,8 @@ export class World {
   readonly ghost: Mesh;
   readonly cursors: Record<'dominant' | 'off', Mesh>;
   private handleSets = new Map<string, Mesh[]>();
+  private rings: Mesh[];
+  private angleLabel: HTMLDivElement;
 
   constructor(container: HTMLElement) {
     this.renderer = new WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -106,6 +115,18 @@ export class World {
     };
     this.cursors = { dominant: cursor(0x38e1ff), off: cursor(0xffa53d) };
 
+    this.rings = RING_COLORS.map((c) => {
+      const m = new Mesh(ringGeo, new MeshBasicMaterial({ color: c, transparent: true, opacity: 0.8, depthTest: false }));
+      m.renderOrder = 9;
+      m.visible = false;
+      this.scene.add(m);
+      return m;
+    });
+
+    this.angleLabel = document.createElement('div');
+    this.angleLabel.className = 'angle-readout';
+    container.appendChild(this.angleLabel);
+
     this.resize();
     window.addEventListener('resize', () => this.resize());
   }
@@ -129,11 +150,25 @@ export class World {
     }
     for (const b of store.blocks.values()) {
       let mesh = this.meshes.get(b.id);
+      if (mesh && mesh.userData.kind !== b.kind) {
+        // Same id, different kind (a scene was loaded over this one): rebuild.
+        this.scene.remove(mesh);
+        (mesh.material as MeshStandardMaterial).dispose();
+        mesh = undefined;
+      }
       if (!mesh) {
-        mesh = new Mesh(boxGeo, new MeshStandardMaterial({ roughness: 0.55, metalness: 0.05 }));
-        mesh.castShadow = mesh.receiveShadow = true;
+        const wall = b.kind === 'wall';
+        mesh = new Mesh(
+          boxGeo,
+          wall
+            ? new MeshStandardMaterial({ roughness: 0.1, metalness: 0.1, transparent: true, opacity: 0.32, depthWrite: false })
+            : new MeshStandardMaterial({ roughness: 0.55, metalness: 0.05 }),
+        );
+        mesh.castShadow = !wall;
+        mesh.receiveShadow = true;
         mesh.userData.id = b.id;
-        mesh.add(new LineSegments(edgeGeo, edgeStatic));
+        mesh.userData.kind = b.kind;
+        mesh.add(new LineSegments(edgeGeo, wall ? edgeWall : edgeStatic));
         this.scene.add(mesh);
         this.meshes.set(b.id, mesh);
       }
@@ -146,11 +181,16 @@ export class World {
     mesh.quaternion.set(b.quat[0], b.quat[1], b.quat[2], b.quat[3]);
     mesh.scale.set(b.size[0], b.size[1], b.size[2]);
     const mat = mesh.material as MeshStandardMaterial;
-    mat.color.set(b.color);
+    // Wrecking balls are drawn bright red (their own color is kept for when the flag is turned off).
+    mat.color.set(b.wreck ? WRECK_COLOR : b.color);
+    mat.emissive.setHex(highlight ?? (b.wreck ? 0x7a0000 : 0x000000));
+    mat.emissiveIntensity = highlight !== undefined ? 0.45 : b.wreck ? 0.6 : 0;
+    if (b.kind === 'wall') {
+      mat.opacity = highlight !== undefined ? 0.45 : 0.32;
+      return;
+    }
     mat.metalness = b.dynamic ? 0.35 : 0.05;
     mat.roughness = b.dynamic ? 0.3 : 0.55;
-    mat.emissive.setHex(highlight ?? 0x000000);
-    mat.emissiveIntensity = highlight !== undefined ? 0.45 : 0;
     (mesh.children[0] as LineSegments).material = b.dynamic ? edgeDynamic : edgeStatic;
   }
 
@@ -256,6 +296,75 @@ export class World {
       mat.color.setHex(on ? 0xffffff : HANDLE_COLORS[handleKind(i)]);
       mat.opacity = on ? 1 : 0.75;
     });
+  }
+
+  /** Ring radius for a block: clears its corners a little. */
+  private ringRadius(b: Block): number {
+    return Math.hypot(b.size[0], b.size[1], b.size[2]) / 2 + 0.35;
+  }
+
+  /**
+   * Edit → Rotate: show the three rotation rings around `b` (null hides them); `active` is drawn
+   * bright. While `dragging`, only the active ring shows.
+   */
+  showRings(b: Block | null, active: number, dragging = false): void {
+    this.rings.forEach((m, i) => {
+      m.visible = !!b && (!dragging || i === active);
+      if (!b) return;
+      const q = new Quaternion(...b.quat);
+      const axis = AXES[i].clone().applyQuaternion(q);
+      m.position.set(b.pos[0], b.pos[1], b.pos[2]);
+      m.quaternion.setFromUnitVectors(Z, axis);
+      const r = this.ringRadius(b);
+      m.scale.setScalar(r);
+      const mat = m.material as MeshBasicMaterial;
+      mat.opacity = i === active ? 1 : active >= 0 ? 0.35 : 0.8;
+      mat.color.setHex(i === active ? 0xffffff : RING_COLORS[i]);
+    });
+  }
+
+  /** Angle readout next to a block being rotated (null hides it). */
+  showAngle(at: Vector3 | null, deg = 0, snapped = false): void {
+    const el = this.angleLabel;
+    if (!at) {
+      el.style.display = 'none';
+      return;
+    }
+    const p = at.clone().project(this.camera);
+    el.style.display = 'block';
+    el.style.left = `${((p.x + 1) / 2) * window.innerWidth}px`;
+    el.style.top = `${((1 - p.y) / 2) * window.innerHeight}px`;
+    el.textContent = `${deg}°`;
+    el.classList.toggle('snapped', snapped);
+  }
+
+  /** Which of `b`'s rotation rings is within `slackPx` of screen point `ndc` (-1 = none). */
+  pickRing(b: Block, ndc: { x: number; y: number }, slackPx: number): number {
+    const halfW = window.innerWidth / 2;
+    const halfH = window.innerHeight / 2;
+    const q = new Quaternion(...b.quat);
+    const c = new Vector3(b.pos[0], b.pos[1], b.pos[2]);
+    const r = this.ringRadius(b);
+    let best = -1;
+    let bestD = slackPx;
+    const u = new Vector3();
+    const v = new Vector3();
+    const p = new Vector3();
+    for (let i = 0; i < 3; i++) {
+      u.copy(AXES[(i + 1) % 3]).applyQuaternion(q);
+      v.copy(AXES[(i + 2) % 3]).applyQuaternion(q);
+      for (let k = 0; k < 64; k++) {
+        const a = (k / 64) * Math.PI * 2;
+        p.copy(c).addScaledVector(u, Math.cos(a) * r).addScaledVector(v, Math.sin(a) * r).project(this.camera);
+        if (p.z > 1) continue;
+        const d = Math.hypot((p.x - ndc.x) * halfW, (p.y - ndc.y) * halfH);
+        if (d < bestD) {
+          bestD = d;
+          best = i;
+        }
+      }
+    }
+    return best;
   }
 
   render(): void {

@@ -1,6 +1,18 @@
 ﻿import { Plane, Quaternion, Vector2, Vector3 } from 'three';
 import type { Pointer } from '../input/pointer';
-import { closestLineParam, localAxisFor, nearestWorldAxis, snapTransform, worldExtents, type Vec3 } from '../scene/grid';
+import {
+  closestLineParam,
+  localAxisFor,
+  nearestWorldAxis,
+  quatAngle,
+  snapKind,
+  snapQuat,
+  snapQuatSoft,
+  WALL_T,
+  worldExtents,
+  type Quat,
+  type Vec3,
+} from '../scene/grid';
 import { HANDLE_SIGNS, handleWorld } from '../scene/handles';
 import { minCenterY, posOf, quatOf, snapped, type Ctx } from './context';
 
@@ -13,6 +25,13 @@ export interface Interaction {
 
 /** Swallows a press (e.g. an instant action or a UI click) until release. */
 export class Noop implements Interaction {
+  update(): void {}
+  end(): void {}
+}
+
+/** A press resting on a block without changing it (Edit mode: the selected block's middle). */
+export class Touch implements Interaction {
+  constructor(readonly blockId: number) {}
   update(): void {}
   end(): void {}
 }
@@ -113,6 +132,15 @@ export class Grab implements Interaction {
   private planeShift: boolean | null = null;
   private grabPoint: Vector3;
   private samples: { t: number; p: Vector3 }[] = [];
+  private ndc0: Vector2;
+  /** False until the pointer has clearly moved, so a quick tap (half a double-pinch) never nudges the block. */
+  moved = false;
+  /**
+   * Leave the undo step open on release (a thrown wrecking ball: everything it smashes in
+   * flight joins the same step; the tool manager commits once it settles).
+   */
+  deferCommit = false;
+  readonly t0: number;
 
   constructor(
     private ctx: Ctx,
@@ -121,6 +149,8 @@ export class Grab implements Interaction {
     hitPoint: Vector3,
     now: number,
   ) {
+    this.t0 = now;
+    this.ndc0 = p.ndc.clone();
     const b = ctx.store.get(blockId)!;
     ctx.history.begin();
     ctx.physics.hold(blockId);
@@ -153,11 +183,22 @@ export class Grab implements Interaction {
   update(now: number): void {
     const b = this.ctx.store.get(this.blockId);
     if (!b) return;
+    if (!this.moved) {
+      const px = Math.hypot((this.p.ndc.x - this.ndc0.x) * window.innerWidth, (this.p.ndc.y - this.ndc0.y) * window.innerHeight) / 2;
+      const dz = this.p.hasDepth ? Math.abs(Math.log(this.p.depth / this.depth0)) : 0;
+      if (px < 6 && dz < 0.05) return;
+      this.moved = true;
+    }
     const t = this.target();
     if (!t) return;
     this.grabPoint.copy(t);
-    const pos = t.add(this.offset);
+    let pos = t.add(this.offset);
     pos.y = Math.max(pos.y, minCenterY(b));
+    // Carried blocks can't pass through walls (a carried wall goes anywhere).
+    if (b.kind !== 'wall') {
+      const c = this.ctx.physics.clampMove(b, [pos.x, pos.y, pos.z]);
+      pos = new Vector3(c[0], Math.max(c[1], minCenterY(b)), c[2]);
+    }
     this.ctx.store.setPose(this.blockId, [pos.x, pos.y, pos.z]);
     this.samples.push({ t: now, p: pos.clone() });
     while (this.samples.length > 2 && now - this.samples[0].t > 120) this.samples.shift();
@@ -188,7 +229,7 @@ export class Grab implements Interaction {
       const s = snapped(b);
       ctx.store.update(this.blockId, { pos: s.pos, quat: s.quat, size: s.size });
     }
-    ctx.history.commit();
+    if (!this.deferCommit) ctx.history.commit();
   }
 }
 
@@ -224,7 +265,9 @@ export class HandleDrag implements Interaction {
     const b = ctx.store.get(blockId)!;
     ctx.history.begin();
     ctx.physics.hold(blockId);
-    this.signs = HANDLE_SIGNS[handleIndex];
+    this.signs = [...HANDLE_SIGNS[handleIndex]] as [number, number, number];
+    // A wall's thickness (local z) never changes.
+    if (b.kind === 'wall') this.signs[2] = 0;
     this.q = quatOf(b);
     this.qInv = this.q.clone().invert();
     this.c0 = posOf(b);
@@ -335,6 +378,7 @@ export class TwoHandScale implements Interaction {
   update(): void {
     const blk = this.ctx.store.get(this.blockId);
     if (!blk) return;
+    if (blk.kind === 'wall' && this.axis === 2) return; // fixed thickness
     const sep = aspectNdc(this.b).distanceTo(aspectNdc(this.a));
     const ratio = sep / this.sep0;
     const raw = this.size0[this.axis] * ratio;
@@ -343,7 +387,7 @@ export class TwoHandScale implements Interaction {
     const size: Vec3 = [...this.size0];
     size[this.axis] = len;
     let pos: Vec3 = [this.pos0.x, this.pos0.y, this.pos0.z];
-    if (!blk.dynamic) pos = snapTransform({ pos, quat: blk.quat, size }).pos;
+    if (!blk.dynamic) pos = snapKind(blk.kind, { pos, quat: blk.quat, size }).pos;
     else pos[1] = Math.max(pos[1], worldExtents(size, quatOf(blk)).y / 2);
     this.ctx.store.update(this.blockId, { size, pos });
   }
@@ -351,6 +395,166 @@ export class TwoHandScale implements Interaction {
   end(): void {
     const blk = this.ctx.store.get(this.blockId);
     this.ctx.physics.release(this.blockId, blk?.dynamic ? new Vector3() : undefined);
+    this.ctx.history.commit();
+  }
+}
+
+// ---------------------------------------------------------------------------- rotate
+
+const AXES = [new Vector3(1, 0, 0), new Vector3(0, 1, 0), new Vector3(0, 0, 1)];
+
+/** World direction of a block's local axis (the axis of rotation ring `axis`). */
+export function ringAxisWorld(quat: Quat, axis: 0 | 1 | 2): Vector3 {
+  return AXES[axis].clone().applyQuaternion(new Quaternion(...quat)).normalize();
+}
+
+/**
+ * Pinch a rotation ring and drag around it: the block turns about that ring's axis, following
+ * the pointer's angle around the block's on-screen center. Any angle is allowed; within a few
+ * degrees of a 90° orientation it clicks onto it (live, so you feel it while dragging).
+ */
+export class RingDrag implements Interaction {
+  private q0: Quaternion;
+  private pos0: Vector3;
+  private axisW: Vector3;
+  private last: number;
+  private total = 0;
+  private sign: number;
+  /** Turn so far in degrees (for the readout), and whether it has clicked onto a 90° orientation. */
+  angleDeg = 0;
+  snappedNow = false;
+  private startSquare: boolean;
+
+  constructor(
+    private ctx: Ctx,
+    readonly blockId: number,
+    private p: Pointer,
+    readonly axis: 0 | 1 | 2,
+  ) {
+    const b = ctx.store.get(blockId)!;
+    ctx.history.begin();
+    ctx.physics.hold(blockId);
+    this.q0 = quatOf(b);
+    this.pos0 = posOf(b);
+    this.axisW = ringAxisWorld(b.quat, axis);
+    this.startSquare = quatAngle(snapQuat(this.q0), this.q0) < 1e-4;
+    // Axis pointing at the camera: counter-clockwise on screen = positive rotation.
+    this.sign = this.axisW.dot(ctx.world.camera.position.clone().sub(this.pos0)) >= 0 ? 1 : -1;
+    this.last = this.angle();
+  }
+
+  /** Block center on screen (for the angle readout). */
+  get center(): Vector3 {
+    return this.pos0.clone();
+  }
+
+  private angle(): number {
+    const c = this.pos0.clone().project(this.ctx.world.camera);
+    const ax = window.innerWidth / window.innerHeight;
+    return Math.atan2(this.p.ndc.y - c.y, (this.p.ndc.x - c.x) * ax);
+  }
+
+  /** Orientation after the current turn, soft-snapped onto a 90° orientation when close. */
+  private current(): Quaternion {
+    const raw = new Quaternion().setFromAxisAngle(this.axisW, this.total * this.sign).multiply(this.q0);
+    const q = snapQuatSoft(raw);
+    this.snappedNow = quatAngle(q, raw) > 1e-6 || quatAngle(snapQuat(raw), raw) < 1e-6;
+    const deg = (this.total * this.sign * 180) / Math.PI;
+    // A square block that clicked into place has turned a whole number of quarter turns.
+    this.angleDeg = Math.round(this.snappedNow && this.startSquare ? Math.round(deg / 90) * 90 : deg);
+    return q;
+  }
+
+  /** Final transform: grid blocks keep the angle but land on cells; physics blocks stay put. */
+  private settled(q: Quaternion) {
+    const b = this.ctx.store.get(this.blockId)!;
+    const quat: Quat = [q.x, q.y, q.z, q.w];
+    if (!b.dynamic) return snapKind(b.kind, { pos: [this.pos0.x, this.pos0.y, this.pos0.z], quat, size: b.size });
+    const y = Math.max(this.pos0.y, worldExtents(b.size, q).y / 2);
+    return { pos: [this.pos0.x, y, this.pos0.z] as Vec3, quat, size: b.size };
+  }
+
+  update(): void {
+    if (!this.ctx.store.get(this.blockId)) return;
+    const a = this.angle();
+    let d = a - this.last;
+    if (d > Math.PI) d -= 2 * Math.PI;
+    if (d < -Math.PI) d += 2 * Math.PI;
+    this.last = a;
+    this.total += d;
+    const q = this.current();
+    this.ctx.store.setPose(this.blockId, [this.pos0.x, this.pos0.y, this.pos0.z], [q.x, q.y, q.z, q.w]);
+  }
+
+  end(): void {
+    const { ctx } = this;
+    const b = ctx.store.get(this.blockId);
+    if (b) {
+      const s = this.settled(this.current());
+      ctx.store.update(this.blockId, { pos: s.pos, quat: s.quat, size: s.size });
+    }
+    ctx.physics.release(this.blockId, b?.dynamic ? new Vector3() : undefined);
+    ctx.history.commit();
+  }
+}
+
+// ---------------------------------------------------------------------------- walls
+
+/** New walls are this tall (cells). */
+export const WALL_HEIGHT = 4;
+/** Walls are drawn on the ground grid, not out in the void. */
+const WALL_GRID_HALF = 30;
+
+/**
+ * Create → Wall: pinch the ground and drag. The wall runs along the grid line from the
+ * pinch point to the pointer, along x or z (whichever the drag is mostly along), in whole cells.
+ */
+export class WallDraw implements Interaction {
+  private sx: number;
+  private sz: number;
+  private id: number | null = null;
+
+  constructor(
+    private ctx: Ctx,
+    private p: Pointer,
+    ground: Vector3,
+  ) {
+    ctx.history.begin();
+    this.sx = Math.round(ground.x);
+    this.sz = Math.round(ground.z);
+  }
+
+  get blockId(): number | undefined {
+    return this.id ?? undefined;
+  }
+
+  update(): void {
+    const { ctx } = this;
+    const g = ctx.world.intersectGround(this.p.ray);
+    if (!g) return;
+    const clamp = (v: number) => Math.max(-WALL_GRID_HALF, Math.min(WALL_GRID_HALF, Math.round(v)));
+    const dx = clamp(g.x) - this.sx;
+    const dz = clamp(g.z) - this.sz;
+    const alongX = Math.abs(dx) >= Math.abs(dz);
+    const len = Math.abs(alongX ? dx : dz);
+    if (len === 0) {
+      if (this.id !== null) ctx.store.remove(this.id);
+      this.id = null;
+      return;
+    }
+    const h = WALL_HEIGHT;
+    const pos: Vec3 = alongX ? [this.sx + dx / 2, h / 2, this.sz] : [this.sx, h / 2, this.sz + dz / 2];
+    // Local x is the wall's length; turning 90° about y lays it along z.
+    const quat: Quat = alongX ? [0, 0, 0, 1] : [0, Math.SQRT1_2, 0, Math.SQRT1_2];
+    const size: Vec3 = [len, h, WALL_T];
+    if (this.id === null || !ctx.store.get(this.id)) {
+      this.id = ctx.store.add({ kind: 'wall', pos, quat, size, color: ctx.settings.color }).id;
+    } else {
+      ctx.store.update(this.id, { pos, quat, size });
+    }
+  }
+
+  end(): void {
     this.ctx.history.commit();
   }
 }

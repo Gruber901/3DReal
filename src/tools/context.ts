@@ -3,7 +3,7 @@ import type { History } from '../history/history';
 import type { Pointer } from '../input/pointer';
 import type { Physics } from '../physics/physics';
 import type { Block, BlockStore } from '../scene/blocks';
-import { snapTransform, worldExtents } from '../scene/grid';
+import { snapKind, worldExtents } from '../scene/grid';
 import type { World } from '../scene/world';
 import type { Settings } from '../settings';
 
@@ -32,5 +32,5 @@ export function minCenterY(b: Block, q: Quaternion = quatOf(b)): number {
 }
 
 export function snapped(b: Block) {
-  return snapTransform({ pos: b.pos, quat: b.quat, size: b.size });
+  return snapKind(b.kind, { pos: b.pos, quat: b.quat, size: b.size });
 }

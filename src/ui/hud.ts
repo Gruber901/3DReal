@@ -1,5 +1,5 @@
 import type { Settings } from '../settings';
-import { MODES, modeInfo, type Mode } from '../tools/modes';
+import { PALETTE, toolInfo, type EditorMode, type Tool } from '../tools/modes';
 
 export type HudAction =
   | 'undo'
@@ -9,12 +9,11 @@ export type HudAction =
   | 'export'
   | 'import'
   | 'clear'
+  | 'resetDefault'
   | 'calibrate'
   | 'camera'
   | 'resetView'
   | 'help';
-
-const PALETTE = ['#4f9dff', '#ff6b6b', '#ffd166', '#06d6a0', '#b388ff', '#ff9f1c', '#f4f4f4', '#3d4454'];
 
 const h = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', html = ''): HTMLElementTagNameMap[K] => {
   const el = document.createElement(tag);
@@ -34,12 +33,11 @@ export class Hud {
   private hands: HTMLElement;
   private status: HTMLElement;
   private toast: HTMLElement;
-  private modeButtons = new Map<Mode, HTMLButtonElement>();
   private swatches: HTMLButtonElement[] = [];
   private colorInput: HTMLInputElement;
-  private undoBtn!: HTMLButtonElement;
-  private redoBtn!: HTMLButtonElement;
   private camBtn!: HTMLButtonElement;
+  private drawer: HTMLElement;
+  private gear: HTMLButtonElement;
   private help: HTMLElement;
   private camSel: HTMLSelectElement;
   private toastTimer = 0;
@@ -48,7 +46,6 @@ export class Hud {
     root: HTMLElement,
     private settings: Settings,
     private handlers: {
-      onMode: (m: Mode) => void;
       onAction: (a: HudAction) => void;
       onSettings: () => void;
       onCamera: (deviceId: string) => void;
@@ -56,24 +53,28 @@ export class Hud {
   ) {
     // --- top-left: mode + hint
     const top = h('div', 'panel top-left');
-    top.appendChild(h('div', 'title', 'Gesture Sandbox'));
+    const titleRow = h('div', 'title-row');
+    titleRow.appendChild(h('div', 'title', 'Gesture Sandbox'));
+    const hintBtn = h('button', 'hint-toggle');
+    hintBtn.dataset.handClick = '';
+    hintBtn.dataset.dwell = '';
+    titleRow.appendChild(hintBtn);
     this.modeLabel = h('div', 'mode');
     this.hint = h('div', 'hint');
     this.status = h('div', 'status');
-    top.append(this.modeLabel, this.hint, this.status);
+    top.append(titleRow, this.modeLabel, this.hint, this.status);
     root.appendChild(top);
-
-    // --- left: toolbar
-    const tools = h('div', 'panel toolbar');
-    for (const m of MODES) {
-      const b = h('button', 'tool', `<span class="ico">${m.icon}</span><span class="lbl">${m.label}</span><kbd>${m.key}</kbd>`);
-      b.dataset.handClick = '';
-      b.title = m.hint;
-      b.addEventListener('click', () => handlers.onMode(m.id));
-      tools.appendChild(b);
-      this.modeButtons.set(m.id, b);
-    }
-    root.appendChild(tools);
+    const showHint = (on: boolean) => {
+      top.classList.toggle('no-hint', !on);
+      hintBtn.innerHTML = `<span class="fill"></span>${on ? 'Hide tips' : 'Show tips'}`;
+      hintBtn.title = on ? 'Hide the gesture description' : 'Show the gesture description';
+    };
+    showHint(settings.showHint);
+    hintBtn.addEventListener('click', () => {
+      settings.showHint = !settings.showHint;
+      showHint(settings.showHint);
+      handlers.onSettings();
+    });
 
     // --- bottom-left: palette
     const pal = h('div', 'panel palette');
@@ -90,21 +91,22 @@ export class Hud {
     this.colorInput.type = 'color';
     this.colorInput.addEventListener('input', () => this.setColor(this.colorInput.value));
     pal.appendChild(this.colorInput);
-    const dyn = h('label', 'check', `<input type="checkbox"> spawn with physics`);
-    const dynInput = dyn.querySelector('input')!;
-    dynInput.checked = settings.spawnDynamic;
-    dynInput.addEventListener('change', () => {
-      settings.spawnDynamic = dynInput.checked;
-      handlers.onSettings();
-    });
-    pal.appendChild(dyn);
     root.appendChild(pal);
 
-    // --- top-right: stats + hands
+    // --- top-right: stats + hands always; the mouse-oriented actions + settings fold into a drawer
     const right = h('div', 'panel top-right');
+    const head = h('div', 'right-head');
+    const info = h('div', 'right-info');
     this.stats = h('div', 'stats');
     this.hands = h('div', 'hands');
-    right.append(this.stats, this.hands);
+    info.append(this.stats, this.hands);
+    this.gear = h('button', 'gear', '⚙');
+    this.gear.dataset.handClick = '';
+    this.gear.title = 'More: save/load, import/export, camera, settings';
+    this.gear.addEventListener('click', () => this.setDrawerOpen(!settings.rightDrawerOpen));
+    head.append(info, this.gear);
+    right.appendChild(head);
+    this.drawer = h('div', 'drawer-body');
 
     const actions = h('div', 'actions');
     const btn = (label: string, a: HudAction, title = '') => {
@@ -115,18 +117,15 @@ export class Hud {
       actions.appendChild(b);
       return b;
     };
-    this.undoBtn = btn('↶ Undo', 'undo', 'Ctrl+Z');
-    this.redoBtn = btn('↷ Redo', 'redo', 'Ctrl+Y');
     btn('Save', 'save', 'Ctrl+S (browser storage)');
     btn('Load', 'load', 'Load from browser storage');
     btn('Export', 'export', 'Download scene as JSON');
     btn('Import', 'import', 'Load scene from a JSON file');
     btn('Clear', 'clear', 'Remove all blocks');
     btn('Reset view', 'resetView', 'F');
-    btn('Calibrate depth', 'calibrate', 'C: hold your dominant hand at a comfortable distance and press');
     this.camBtn = btn('Camera off', 'camera', 'Start/stop webcam tracking');
     btn('? Help', 'help', 'H');
-    right.appendChild(actions);
+    this.drawer.appendChild(actions);
 
     // settings
     const set = h('div', 'settings');
@@ -161,8 +160,10 @@ export class Hud {
       handlers.onSettings();
     });
     set.appendChild(sk);
-    right.appendChild(set);
+    this.drawer.appendChild(set);
+    right.appendChild(this.drawer);
     root.appendChild(right);
+    this.setDrawerOpen(settings.rightDrawerOpen, false);
 
     this.toast = h('div', 'toast');
     root.appendChild(this.toast);
@@ -175,19 +176,23 @@ export class Hud {
       <h3>Hands</h3>
       <ul>
         <li>Either hand does everything, and both hands can work at the same time</li>
-        <li><b>Pinch</b> (thumb + index) <b>on a block</b>: the mode's action. In Move, the dot you grab decides: <b>center</b> moves the block, a <b>face</b> dot (yellow) resizes that side, a <b>corner</b> dot (pink) follows your hand. The cursor turns white when a pinch would hit a block</li>
+        <li><b>Top bar</b>: point your index finger (other fingers curled) at a button and hold until it fills up, or pinch over it. <b>Object</b> mode tools: Move, Create (Cube / Wall), Delete, and the <b>Physics</b> on/off switch</li>
+        <li><b>Left menu</b> (☰, same point-and-hold): Undo, Redo, Calibrate depth, Reset scene (back to the original scene, asks first)</li>
+        <li><b>Pinch on a block</b>: the tool's action. <b>Move</b> carries it. The cursor turns white when a pinch would hit a block</li>
+        <li><b>Double-pinch a block</b> (in Move): <b>Edit</b> mode for that block. Resize: pinch a face dot (yellow) or corner dot (pink), or spread/squeeze with both hands. Rotate: pinch a ring and drag around it, to any angle (it clicks onto 90° when close). Recolor: pick a color in the bar. <b>Wrecking ball</b>: the block turns red and smashes what it hits while moving fast. <b>← Object</b> goes back</li>
+        <li><b>Walls</b>: Create → Wall, then pinch the ground and drag. Walls are glass barriers that stop thrown and carried blocks, and never get physics</li>
         <li><b>Pinch on empty space</b>: move to orbit the view, push toward the webcam to zoom in, pull back to zoom out</li>
         <li>Carrying a block: push your hand toward the webcam to send it deeper, pull back to bring it closer</li>
-        <li><b>Both hands on empty space</b>: move together to pan, spread apart to zoom in, squeeze together to zoom out. <b>Both hands on one block</b>: spread or squeeze to resize</li>
-        <li><b>Fist</b>: opens the menu above your hand. Point at an option with your index finger and hold until it fills up. Another fist closes it. <b>Physics</b> opens a second choice: <b>Toggle</b> (per-block physics) or <b>Solid hand</b></li>
-        <li><b>Solid hand</b>: everything becomes physics and your open hands are solid, so you can shove, sweep and flick blocks. Pinch a block to grab and throw it; your hand isn't solid while pinching</li>
+        <li><b>Both hands on empty space</b>: move together to pan, spread apart to zoom in, squeeze together to zoom out</li>
+        <li><b>Physics on</b>: every block falls and can be thrown: pinch it in Move, let go to throw it. <b>Physics off</b>: blocks freeze onto the grid where they lie. Each switch is one undo step</li>
+        <li><b>Wrecking balls</b> are always physics. Carry one and swing it through blocks: grid blocks it hits come loose and fly off; let go to throw it. Walls stop it</li>
         <li>Pinch over any on-screen button to click it</li>
       </ul></div><div>
       <h3>Mouse / keys</h3>
       <ul>
-        <li>Left-drag: mode action on a block, orbit on empty space · Right-drag: pan · Wheel: zoom</li>
-        <li>Drag a block's face or corner dot: resize · <kbd>Shift</kbd>-drag: move vertically · <kbd>Space</kbd> menu: click an option</li>
-        <li><kbd>1</kbd>–<kbd>5</kbd> modes · <kbd>Space</kbd> menu · <kbd>P</kbd> toggle physics · <kbd>Del</kbd> delete</li>
+        <li>Left-drag: tool action on a block, orbit on empty space · Right-drag: pan · Wheel: zoom · Click a top-bar button to pick it · ⚙ (top right): save/load, import/export, camera, settings</li>
+        <li><kbd>Shift</kbd>-drag: move a block vertically · <b>Double-click</b> a block or <kbd>Tab</kbd> over it: Edit mode · <kbd>Tab</kbd> again: back to Object</li>
+        <li><kbd>1</kbd>–<kbd>3</kbd> tools of the bar that's showing · <kbd>P</kbd> physics on/off · <kbd>Del</kbd> delete</li>
         <li><kbd>Ctrl+Z</kbd>/<kbd>Ctrl+Y</kbd> undo/redo · <kbd>Ctrl+S</kbd> save · <kbd>C</kbd> calibrate depth · <kbd>F</kbd> reset view</li>
       </ul></div></div>
       <p class="dim">Click anywhere or press H to close.</p>`,
@@ -198,11 +203,11 @@ export class Hud {
     this.setColor(settings.color, false);
   }
 
-  setMode(m: Mode): void {
-    const info = modeInfo(m);
-    this.modeLabel.innerHTML = `<span class="ico">${info.icon}</span> ${info.label}`;
+  setTool(mode: EditorMode, t: Tool): void {
+    const info = toolInfo(t);
+    const prefix = mode === 'edit' ? 'Edit · ' : '';
+    this.modeLabel.innerHTML = `<span class="ico">${info.icon}</span> ${prefix}${info.label}`;
     this.hint.textContent = info.hint;
-    for (const [id, b] of this.modeButtons) b.classList.toggle('active', id === m);
   }
 
   setColor(c: string, notify = true): void {
@@ -224,9 +229,11 @@ export class Hud {
     this.status.textContent = msg;
   }
 
-  setHistory(canUndo: boolean, canRedo: boolean): void {
-    this.undoBtn.disabled = !canUndo;
-    this.redoBtn.disabled = !canRedo;
+  setDrawerOpen(open: boolean, save = true): void {
+    this.settings.rightDrawerOpen = open;
+    this.drawer.classList.toggle('open', open);
+    this.gear.classList.toggle('active', open);
+    if (save) this.handlers.onSettings();
   }
 
   /** Fill the webcam dropdown. `selected` is the deviceId in use ('' = default). */

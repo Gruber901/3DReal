@@ -31,6 +31,24 @@ export function snapQuat(q: Quaternion): Quaternion {
   return best.clone();
 }
 
+/** Rotations within this angle of a 90° orientation click onto it. */
+export const SOFT_SNAP_DEG = 5;
+
+/** Angle (radians) between two orientations. */
+export function quatAngle(a: Quaternion, b: Quaternion): number {
+  return 2 * Math.acos(Math.min(1, Math.abs(a.dot(b))));
+}
+
+/**
+ * Free rotation with a soft snap: the nearest axis-aligned orientation if it's within
+ * `tolDeg`, otherwise `q` itself (normalized).
+ */
+export function snapQuatSoft(q: Quaternion, tolDeg = SOFT_SNAP_DEG): Quaternion {
+  const n = q.clone().normalize();
+  const s = snapQuat(n);
+  return quatAngle(s, n) <= (tolDeg * Math.PI) / 180 ? s : n;
+}
+
 /** Size of the axis-aligned bounding box of a rotated box. */
 export function worldExtents(size: Vec3, q: Quaternion): Vector3 {
   const e = new Matrix4().makeRotationFromQuaternion(q).elements;
@@ -46,7 +64,8 @@ export function snapAxis(center: number, extent: number, floorAtZero = false): n
   const e = Math.max(1, Math.round(extent));
   let min = Math.round(center - e / 2);
   if (floorAtZero) min = Math.max(0, min);
-  return min + e / 2;
+  // A tilted box's real extent isn't a whole number of cells: never let it sink into the ground.
+  return floorAtZero ? Math.max(min + e / 2, extent / 2) : min + e / 2;
 }
 
 export interface Transform {
@@ -55,9 +74,12 @@ export interface Transform {
   size: Vec3;
 }
 
-/** Snap a block to the voxel grid: integer sizes, 90° orientation, cell-aligned position, y >= 0. */
+/**
+ * Snap a block to the voxel grid: integer sizes, cell-aligned position, y >= 0. Orientation is
+ * kept (free angles are allowed) unless it's within a few degrees of a 90° step.
+ */
 export function snapTransform(t: Transform): Transform {
-  const q = snapQuat(new Quaternion(...t.quat));
+  const q = snapQuatSoft(new Quaternion(...t.quat));
   const size: Vec3 = [
     Math.max(1, Math.round(t.size[0])),
     Math.max(1, Math.round(t.size[1])),
@@ -69,6 +91,31 @@ export function snapTransform(t: Transform): Transform {
     quat: [q.x, q.y, q.z, q.w],
     size,
   };
+}
+
+/** Thickness of a wall (its local z size). Walls sit on grid lines, not in cells. */
+export const WALL_T = 0.2;
+
+/**
+ * Snap a wall: free orientation (soft-snapped to 90°), whole-cell width/height (local x/y), fixed thickness (local z).
+ * Along its thin world axis the center lands on a grid line (integer); other axes snap like blocks.
+ */
+export function snapWall(t: Transform): Transform {
+  const q = snapQuatSoft(new Quaternion(...t.quat));
+  const size: Vec3 = [Math.max(1, Math.round(t.size[0])), Math.max(1, Math.round(t.size[1])), WALL_T];
+  const ext = worldExtents(size, q);
+  const ax = (c: number, e: number, floor = false) =>
+    e < 0.5 ? (floor ? Math.max(e / 2, Math.round(c)) : Math.round(c)) : snapAxis(c, e, floor);
+  return {
+    pos: [ax(t.pos[0], ext.x), ax(t.pos[1], ext.y, true), ax(t.pos[2], ext.z)],
+    quat: [q.x, q.y, q.z, q.w],
+    size,
+  };
+}
+
+/** Grid snap for either kind of object. */
+export function snapKind(kind: 'block' | 'wall', t: Transform): Transform {
+  return kind === 'wall' ? snapWall(t) : snapTransform(t);
 }
 
 /** Which local box axis (0/1/2) best matches a world direction, and with what sign. */

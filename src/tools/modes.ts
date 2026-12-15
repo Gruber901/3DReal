@@ -1,23 +1,30 @@
-export type Mode = 'move' | 'create' | 'delete' | 'physics' | 'solid';
+/** Blender-style: Object mode works on the whole scene, Edit mode on one selected block. */
+export type EditorMode = 'object' | 'edit';
+export type ObjectTool = 'move' | 'create' | 'delete';
+export type EditTool = 'resize' | 'rotate' | 'recolor';
+export type Tool = ObjectTool | EditTool;
+export type CreateShape = 'cube' | 'wall';
 
-export interface ModeInfo {
-  id: Mode;
+export interface ToolInfo<T extends Tool = Tool> {
+  id: T;
   label: string;
   icon: string;
   key: string;
   hint: string;
-  /** Emissive highlight for hovered blocks in this mode. */
+  /** Emissive highlight for hovered blocks with this tool. */
   highlight: number;
 }
 
-export const MODES: ModeInfo[] = [
+const PICK = 'Point your index finger at the top bar and hold until a button fills (or pinch it).';
+
+export const OBJECT_TOOLS: ToolInfo<ObjectTool>[] = [
   {
     id: 'move',
     label: 'Move',
     icon: '✋',
     key: '1',
     highlight: 0x3a6fff,
-    hint: 'Pinch a block: center = move it, face dot = resize, corner dot = stretch. Pinch empty space: orbit + zoom. Fist: menu.',
+    hint: `Pinch a block to carry it (with Physics on, let go to throw it). Double-pinch a block to edit it. Pinch empty space: orbit + zoom. ${PICK}`,
   },
   {
     id: 'create',
@@ -25,7 +32,7 @@ export const MODES: ModeInfo[] = [
     icon: '➕',
     key: '2',
     highlight: 0x2bd47a,
-    hint: 'Pinch the ground or a block face to spawn a block, keep holding to place it. Fist: menu.',
+    hint: 'Cube: pinch the ground or a block face to spawn a block, keep holding to place it. Wall: pinch the ground and drag to draw a wall.',
   },
   {
     id: 'delete',
@@ -33,33 +40,43 @@ export const MODES: ModeInfo[] = [
     icon: '🗑',
     key: '3',
     highlight: 0xff3030,
-    hint: 'Pinch a block to delete it. Pinch empty space: orbit + zoom. Fist: menu.',
-  },
-  {
-    id: 'physics',
-    label: 'Physics',
-    icon: '⚛',
-    key: '4',
-    highlight: 0xffe14a,
-    hint: 'Pinch a block to toggle physics (off = snaps back to the grid). Fist: menu.',
-  },
-  {
-    id: 'solid',
-    label: 'Solid hand',
-    icon: '🖐',
-    key: '5',
-    highlight: 0x38e1ff,
-    hint: 'Your hands are solid: push blocks around (everything is physics now). Pinch a block to grab and throw it, pinch empty space to orbit. Fist: menu.',
+    hint: 'Pinch a block or wall to delete it. Pinch empty space: orbit + zoom.',
   },
 ];
 
-/** The Physics sub-menu: per-block toggle, or solid hands. */
-export const PHYSICS_SUBMODES: ModeInfo[] = [
-  { ...MODES.find((m) => m.id === 'physics')!, label: 'Toggle' },
-  MODES.find((m) => m.id === 'solid')!,
+export const EDIT_TOOLS: ToolInfo<EditTool>[] = [
+  {
+    id: 'resize',
+    label: 'Resize',
+    icon: '⤡',
+    key: '1',
+    highlight: 0xffc233,
+    hint: 'Pinch a face dot to resize that side, a corner dot to stretch it. Both hands on the block: spread/squeeze. "← Object" when done.',
+  },
+  {
+    id: 'rotate',
+    label: 'Rotate',
+    icon: '⟳',
+    key: '2',
+    highlight: 0xb388ff,
+    hint: 'Pinch a ring and drag around it to turn the block to any angle (it clicks onto 90° steps when close). "← Object" when done.',
+  },
+  {
+    id: 'recolor',
+    label: 'Recolor',
+    icon: '🎨',
+    key: '3',
+    highlight: 0xff6bd5,
+    hint: 'Pick a color in the top bar to paint the block. "← Object" when done.',
+  },
 ];
 
-/** What the fist menu always offers (Move is added when you're in another mode). */
-export const MENU_MODES = MODES.filter((m) => m.id !== 'move' && m.id !== 'solid');
+export const CREATE_SHAPES: { id: CreateShape; label: string; icon: string }[] = [
+  { id: 'cube', label: 'Cube', icon: '⬛' },
+  { id: 'wall', label: 'Wall', icon: '▮' },
+];
 
-export const modeInfo = (m: Mode): ModeInfo => MODES.find((x) => x.id === m)!;
+export const PALETTE =['#4f9dff', '#ff6b6b', '#ffd166', '#06d6a0', '#b388ff', '#ff9f1c', '#f4f4f4', '#3d4454'];
+
+export const toolInfo = (t: Tool): ToolInfo =>
+  (OBJECT_TOOLS as ToolInfo[]).concat(EDIT_TOOLS).find((x) => x.id === t)!;

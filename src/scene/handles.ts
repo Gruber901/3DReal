@@ -43,6 +43,8 @@ function faceFront(b: Block, axis: number, sign: number, camPos: Vector3): boole
 export function handleVisible(b: Block, i: number, camPos: Vector3): boolean {
   const s = HANDLE_SIGNS[i];
   if (i === CENTER) return true;
+  // A wall's thickness is fixed: no handles on its two big faces.
+  if (b.kind === 'wall' && handleKind(i) === 'face' && s[2] !== 0) return false;
   if (handleKind(i) === 'face') {
     const axis = s.findIndex((v) => v !== 0);
     return faceFront(b, axis, s[axis], camPos);

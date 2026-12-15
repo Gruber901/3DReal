@@ -10,8 +10,13 @@ export interface Settings {
   /** How much of the webcam frame maps to the full screen (>1 = less arm movement). */
   reach: number;
   color: string;
-  spawnDynamic: boolean;
   showSkeleton: boolean;
+  /** Show the current tool's gesture description under its name (top left). */
+  showHint: boolean;
+  /** Left drawer (Undo/Redo/Calibrate/Reset to Default) open. */
+  leftDrawerOpen: boolean;
+  /** Right drawer (file actions + settings) open. */
+  rightDrawerOpen: boolean;
   /** Webcam deviceId; empty = browser default. */
   cameraId: string;
 }
@@ -25,8 +30,10 @@ export const DEFAULT_SETTINGS: Settings = {
   palmRef: 0.22,
   reach: 1.35,
   color: '#4f9dff',
-  spawnDynamic: false,
   showSkeleton: true,
+  showHint: true,
+  leftDrawerOpen: true,
+  rightDrawerOpen: false,
   cameraId: '',
 };
 
