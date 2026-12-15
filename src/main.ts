@@ -166,7 +166,10 @@ async function main(): Promise<void> {
     onAction: (a) => void onAction(a),
     onSettings: () => saveSettings(settings),
   });
-  tools.onChange = () => hud.setTool(tools.editorMode, tools.tool);
+  tools.onChange = () => {
+    const m = tools.summary();
+    hud.setModes(m.items, m.hint);
+  };
   tools.refresh();
   history.onChange = () => {
     side.setHistory(history.canUndo, history.canRedo);
@@ -196,7 +199,7 @@ async function main(): Promise<void> {
       if (!picked) hud.flash('Finish the current action first');
     } else if (k === 'tab') {
       e.preventDefault();
-      if (!tools.toggleEdit() && tools.editorMode === 'object') hud.flash('Point the mouse at a block, then press Tab to edit it');
+      if (!tools.toggleEdit() && !tools.editing) hud.flash('Point the mouse at a block, then press Tab to edit it');
     } else if (k === 'escape') {
       hud.toggleHelp(false);
     } else if (k === 'delete' || k === 'backspace') tools.deleteHovered();

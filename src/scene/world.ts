@@ -59,6 +59,8 @@ export class World {
   private groundPlane = new Plane(new Vector3(0, 1, 0), 0);
   readonly ghost: Mesh;
   readonly cursors: Record<'dominant' | 'off', Mesh>;
+  /** Tag next to each hand cursor: which hand, and its tool's icon. */
+  private cursorTags: Record<'dominant' | 'off', HTMLDivElement>;
   private handleSets = new Map<string, Mesh[]>();
   private rings: Mesh[];
   private angleLabel: HTMLDivElement;
@@ -114,6 +116,13 @@ export class World {
       return m;
     };
     this.cursors = { dominant: cursor(0x38e1ff), off: cursor(0xffa53d) };
+    const tag = (role: string) => {
+      const el = document.createElement('div');
+      el.className = `cursor-tag ${role}`;
+      container.appendChild(el);
+      return el;
+    };
+    this.cursorTags = { dominant: tag('dominant'), off: tag('off') };
 
     this.rings = RING_COLORS.map((c) => {
       const m = new Mesh(ringGeo, new MeshBasicMaterial({ color: c, transparent: true, opacity: 0.8, depthTest: false }));
@@ -254,17 +263,28 @@ export class World {
     this.ghost.scale.set(size[0] + 0.02, size[1] + 0.02, size[2] + 0.02);
   }
 
-  /** Hand cursor; turns white and grows when it's over a block it would grab. */
-  setCursor(role: 'dominant' | 'off', pos: Vector3 | null, pinched: boolean, hovering = false): void {
+  /**
+   * Hand cursor, tinted with its tool's color and tagged with `tag` (hand + tool icon); turns
+   * white and grows when it's over a block it would grab.
+   */
+  setCursor(role: 'dominant' | 'off', pos: Vector3 | null, pinched: boolean, hovering = false, tint?: number, tag = ''): void {
     const c = this.cursors[role];
     c.visible = !!pos;
+    const t = this.cursorTags[role];
+    t.style.display = pos && tag ? 'block' : 'none';
     if (!pos) return;
+    if (tag) {
+      const p = pos.clone().project(this.camera);
+      t.style.left = `${((p.x + 1) / 2) * window.innerWidth}px`;
+      t.style.top = `${((1 - p.y) / 2) * window.innerHeight}px`;
+      if (t.textContent !== tag) t.textContent = tag;
+    }
     c.position.copy(pos);
     const s = Math.max(0.08, pos.distanceTo(this.camera.position) * 0.012) * (pinched ? 0.7 : hovering ? 1.35 : 1);
     c.scale.setScalar(s);
     const m = c.material as MeshBasicMaterial;
     m.opacity = pinched ? 1 : hovering ? 0.95 : 0.6;
-    m.color.setHex(hovering && !pinched ? 0xffffff : role === 'dominant' ? 0x38e1ff : 0xffa53d);
+    m.color.setHex(hovering && !pinched ? 0xffffff : tint ?? (role === 'dominant' ? 0x38e1ff : 0xffa53d));
   }
 
   /**

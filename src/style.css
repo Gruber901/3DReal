@@ -118,6 +118,33 @@ body {
   margin: 1px 0 3px;
 }
 
+.mode .who {
+  display: inline-block;
+  min-width: 18px;
+  padding: 0 4px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 17px;
+  text-align: center;
+  vertical-align: 2px;
+  color: #0b0f18;
+  background: rgba(255, 255, 255, 0.85);
+}
+
+.mode .who.dominant {
+  background: #38e1ff;
+}
+
+.mode .who.off {
+  background: #ffa53d;
+}
+
+.mode .sep {
+  display: inline-block;
+  width: 14px;
+}
+
 .hint {
   color: #c2cad9;
   font-size: 12px;
@@ -392,7 +419,8 @@ kbd {
   color: var(--accent);
 }
 
-.topbar.edit .badge {
+.topbar .badge.edit {
+  margin-left: 6px;
   background: rgba(255, 159, 28, 0.16);
   color: #ffb14a;
 }
@@ -446,7 +474,7 @@ kbd {
   border-color: rgba(56, 225, 255, 0.5);
 }
 
-.topbar.edit .bar-btn.active {
+.bar-btn.edit-btn.active {
   background: rgba(255, 159, 28, 0.18);
   border-color: rgba(255, 159, 28, 0.6);
 }
@@ -472,7 +500,7 @@ kbd {
   border-color: rgba(255, 42, 42, 0.35);
 }
 
-.topbar.edit .bar-btn.wreck.active {
+.bar-btn.wreck.active {
   background: rgba(255, 42, 42, 0.32);
   border-color: #ff2a2a;
 }
@@ -480,6 +508,58 @@ kbd {
 .bar-btn.exit {
   margin-left: 6px;
   border-color: rgba(255, 255, 255, 0.15);
+}
+
+/* Which pointers use this tool: one letter per hand (L / R), 🖱 for the mouse. */
+.bar-btn .who {
+  position: absolute;
+  top: 3px;
+  left: 4px;
+  display: flex;
+  gap: 2px;
+}
+
+.bar-btn .who i {
+  font-style: normal;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 13px;
+  min-width: 13px;
+  padding: 0 2px;
+  border-radius: 4px;
+  text-align: center;
+  color: #0b0f18;
+}
+
+.bar-btn .who i.dominant {
+  background: #38e1ff;
+}
+
+.bar-btn .who i.off {
+  background: #ffa53d;
+}
+
+.bar-btn .who i.mouse {
+  background: rgba(255, 255, 255, 0.85);
+}
+
+/* Next to each hand cursor: which hand, and its tool. */
+.cursor-tag {
+  position: fixed;
+  display: none;
+  transform: translate(14px, -130%);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(16, 20, 30, 0.8);
+  border: 1px solid #38e1ff;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  pointer-events: none !important;
+}
+
+.cursor-tag.off {
+  border-color: #ffa53d;
 }
 
 /* Fills from the bottom while a fingertip rests on the button; full = selected. */

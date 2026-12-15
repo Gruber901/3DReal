@@ -1,5 +1,6 @@
 import type { Settings } from '../settings';
-import { PALETTE, toolInfo, type EditorMode, type Tool } from '../tools/modes';
+import { PALETTE } from '../tools/modes';
+import type { ModeSummary } from '../tools/toolManager';
 
 export type HudAction =
   | 'undo'
@@ -41,6 +42,7 @@ export class Hud {
   private help: HTMLElement;
   private camSel: HTMLSelectElement;
   private toastTimer = 0;
+  private modeHtml = '';
 
   constructor(
     root: HTMLElement,
@@ -175,11 +177,11 @@ export class Hud {
       <div class="cols"><div>
       <h3>Hands</h3>
       <ul>
-        <li>Either hand does everything, and both hands can work at the same time</li>
-        <li><b>Top bar</b>: point your index finger (other fingers curled) at a button and hold until it fills up, or pinch over it. <b>Object</b> mode tools: Move, Create (Cube / Wall), Delete, and the <b>Physics</b> on/off switch</li>
+        <li>Either hand does everything, and both hands can work at the same time. <b>Each hand has its own tool</b> (and the mouse its own): e.g. left Moves while right Deletes. Badges (L / R / 🖱) on the bar and the tag by each cursor show who uses what</li>
+        <li><b>Top bar</b>: point your index finger (other fingers curled) at a button and hold until it fills up, or pinch over it: it sets the tool of that hand. <b>Object</b> mode tools: Move, Create (Cube / Wall), Delete, and the <b>Physics</b> on/off switch</li>
         <li><b>Left menu</b> (☰, same point-and-hold): Undo, Redo, Calibrate depth, Reset scene (back to the original scene, asks first)</li>
         <li><b>Pinch on a block</b>: the tool's action. <b>Move</b> carries it. The cursor turns white when a pinch would hit a block</li>
-        <li><b>Double-pinch a block</b> (in Move): <b>Edit</b> mode for that block. Resize: pinch a face dot (yellow) or corner dot (pink), or spread/squeeze with both hands. Rotate: pinch a ring and drag around it, to any angle (it clicks onto 90° when close). Recolor: pick a color in the bar. <b>Wrecking ball</b>: the block turns red and smashes what it hits while moving fast. <b>← Object</b> goes back</li>
+        <li><b>Double-pinch a block</b> (in Move): that hand enters <b>Edit</b> mode for that block (one selected block, shared; each hand in Edit has its own Edit tool; picking an Object tool takes that hand out). Resize: pinch a face dot (yellow) or corner dot (pink), or spread/squeeze with both hands (both in Resize). Rotate: pinch a ring and drag around it, to any angle (it clicks onto 90° when close). Recolor: pick a color in the bar. <b>Wrecking ball</b>: the block turns red and smashes what it hits while moving fast. <b>← Object</b> takes everyone back</li>
         <li><b>Walls</b>: Create → Wall, then pinch the ground and drag. Walls are glass barriers that stop thrown and carried blocks, and never get physics</li>
         <li><b>Pinch on empty space</b>: move to orbit the view, push toward the webcam to zoom in, pull back to zoom out</li>
         <li>Carrying a block: push your hand toward the webcam to send it deeper, pull back to bring it closer</li>
@@ -190,9 +192,9 @@ export class Hud {
       </ul></div><div>
       <h3>Mouse / keys</h3>
       <ul>
-        <li>Left-drag: tool action on a block, orbit on empty space · Right-drag: pan · Wheel: zoom · Click a top-bar button to pick it · ⚙ (top right): save/load, import/export, camera, settings</li>
-        <li><kbd>Shift</kbd>-drag: move a block vertically · <b>Double-click</b> a block or <kbd>Tab</kbd> over it: Edit mode · <kbd>Tab</kbd> again: back to Object</li>
-        <li><kbd>1</kbd>–<kbd>3</kbd> tools of the bar that's showing · <kbd>P</kbd> physics on/off · <kbd>Del</kbd> delete</li>
+        <li>Left-drag: tool action on a block, orbit on empty space · Right-drag: pan · Wheel: zoom · Click a top-bar button to pick the mouse's own tool · ⚙ (top right): save/load, import/export, camera, settings</li>
+        <li><kbd>Shift</kbd>-drag: move a block vertically · <b>Double-click</b> a block or <kbd>Tab</kbd> over it: Edit mode · <kbd>Tab</kbd> again: everyone back to Object</li>
+        <li><kbd>1</kbd>–<kbd>3</kbd> the mouse's tool (Edit tools while it edits) · <kbd>P</kbd> physics on/off · <kbd>Del</kbd> delete</li>
         <li><kbd>Ctrl+Z</kbd>/<kbd>Ctrl+Y</kbd> undo/redo · <kbd>Ctrl+S</kbd> save · <kbd>C</kbd> calibrate depth · <kbd>F</kbd> reset view</li>
       </ul></div></div>
       <p class="dim">Click anywhere or press H to close.</p>`,
@@ -203,11 +205,16 @@ export class Hud {
     this.setColor(settings.color, false);
   }
 
-  setTool(mode: EditorMode, t: Tool): void {
-    const info = toolInfo(t);
-    const prefix = mode === 'edit' ? 'Edit · ' : '';
-    this.modeLabel.innerHTML = `<span class="ico">${info.icon}</span> ${prefix}${info.label}`;
-    this.hint.textContent = info.hint;
+  /** Mode line: each shown pointer's badge and tool; `hint` describes the last one picked. */
+  setModes(items: ModeSummary[], hint: string): void {
+    const html = items
+      .map((m) => `<span class="who ${m.source}">${m.name}</span> <span class="ico">${m.icon}</span> ${m.edit ? 'Edit · ' : ''}${m.label}`)
+      .join('<span class="sep"></span>');
+    if (html !== this.modeHtml) {
+      this.modeHtml = html;
+      this.modeLabel.innerHTML = html;
+    }
+    if (this.hint.textContent !== hint) this.hint.textContent = hint;
   }
 
   setColor(c: string, notify = true): void {

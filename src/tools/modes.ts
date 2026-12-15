@@ -1,4 +1,8 @@
-/** Blender-style: Object mode works on the whole scene, Edit mode on one selected block. */
+/**
+ * Blender-style: Object mode works on the whole scene, Edit mode on the one selected block.
+ * Every pointer (mouse, each hand) has its own mode: one hand can Move while the other Deletes,
+ * or Rotate the selected block while the other keeps building.
+ */
 export type EditorMode = 'object' | 'edit';
 export type ObjectTool = 'move' | 'create' | 'delete';
 export type EditTool = 'resize' | 'rotate' | 'recolor';
@@ -15,7 +19,7 @@ export interface ToolInfo<T extends Tool = Tool> {
   highlight: number;
 }
 
-const PICK = 'Point your index finger at the top bar and hold until a button fills (or pinch it).';
+const PICK = 'Each hand picks its own tool: point its index finger at the top bar and hold until a button fills (or pinch it).';
 
 export const OBJECT_TOOLS: ToolInfo<ObjectTool>[] = [
   {
@@ -80,3 +84,18 @@ export const PALETTE =['#4f9dff', '#ff6b6b', '#ffd166', '#06d6a0', '#b388ff', '#
 
 export const toolInfo = (t: Tool): ToolInfo =>
   (OBJECT_TOOLS as ToolInfo[]).concat(EDIT_TOOLS).find((x) => x.id === t)!;
+
+/** One pointer's mode. Edit mode always works on `ToolManager.selected`, shared by all pointers. */
+export interface PointerMode {
+  objectTool: ObjectTool;
+  createShape: CreateShape;
+  editing: boolean;
+  editTool: EditTool;
+}
+
+export const newPointerMode = (): PointerMode => ({ objectTool: 'move', createShape: 'cube', editing: false, editTool: 'resize' });
+
+export const modeTool = (m: PointerMode): Tool => (m.editing ? m.editTool : m.objectTool);
+
+export const isEditTool = (t: Tool): t is EditTool => EDIT_TOOLS.some((x) => x.id === t);
+export const isObjectTool = (t: Tool): t is ObjectTool => OBJECT_TOOLS.some((x) => x.id === t);

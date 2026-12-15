@@ -21,6 +21,8 @@ export class Dweller {
   private dots = new Map<PointerSource, HTMLDivElement>();
   /** False until no fingertip is on any button (so new buttons don't pick what's under a tip). */
   private armed = true;
+  /** The hand whose fingertip/pinch is clicking a button right now (null = the mouse). */
+  clicker: PointerSource | null = null;
 
   constructor(private root: HTMLElement) {}
 
@@ -31,10 +33,20 @@ export class Dweller {
     this.fill.clear();
   }
 
+  /** Click `el` on behalf of a hand, so the bar knows whose tool to set. */
+  clickAs(el: HTMLElement, src: PointerSource): void {
+    this.clicker = src;
+    try {
+      el.click();
+    } finally {
+      this.clicker = null;
+    }
+  }
+
   update(tips: Tips, dtMs: number): void {
     const els = this.targets();
     const rects = els.map((el) => el.getBoundingClientRect());
-    const hot = new Set<HTMLElement>();
+    const hot = new Map<HTMLElement, PointerSource>();
     for (const [src, tip] of tips) {
       const dot = this.dot(src);
       const near = !!tip && rects.some((r) => within(tip, r, NEAR_PX));
@@ -43,14 +55,14 @@ export class Dweller {
       dot.style.left = `${tip.x}px`;
       dot.style.top = `${tip.y}px`;
       const i = rects.findIndex((r) => within(tip, r, SLACK_PX));
-      if (i >= 0) hot.add(els[i]);
+      if (i >= 0 && !hot.has(els[i])) hot.set(els[i], src);
     }
     if (hot.size === 0) this.armed = true;
 
     // Buttons that disappeared (re-rendered bar, closed drawer) just drop their fill.
     for (const el of [...this.fill.keys()]) if (!els.includes(el)) this.fill.delete(el);
 
-    let picked: HTMLElement | null = null;
+    let picked: { el: HTMLElement; src: PointerSource } | null = null;
     for (const el of els) {
       const on = this.armed && hot.has(el);
       const prev = this.fill.get(el) ?? 0;
@@ -59,11 +71,11 @@ export class Dweller {
       else this.fill.delete(el);
       el.style.setProperty('--fill', String(f));
       el.classList.toggle('hot', on);
-      if (f >= 1) picked = el;
+      if (f >= 1) picked = { el, src: hot.get(el) ?? 'dominant' };
     }
     if (!picked) return;
     this.disarm();
-    (picked as HTMLElement).click();
+    this.clickAs(picked.el, picked.src);
   }
 
   private targets(): HTMLElement[] {
